@@ -1,0 +1,16 @@
+(
+    schema_version: 1,
+    name: "Main",
+    world_mode: "2d",
+    world: (resources: {}, entities: {
+        4294967294: (components: {
+            "bevy_ecs::name::Name": "Main Camera",
+            "bevy_transform::components::transform::Transform": (
+                translation: (0.0, 0.0, 0.0), rotation: (0.0, 0.0, 0.0, 1.0), scale: (1.0, 1.0, 1.0),
+            ),
+            "engine_core::guid::EntityGuid": ("20000000-0000-4000-8000-000000000001"),
+            "engine_scene::components::SceneEntity": (),
+            "engine_scene::components::SceneCamera2d": (scale: 1.0, active: true),
+        }),
+    }),
+)

@@ -1,0 +1,9 @@
+schema_version = 1
+
+[project]
+name = "Hybrid Starter"
+default_mode = "hybrid"
+startup_scene = "scenes/main.level.ron"
+
+[window]
+title = "Hybrid Starter"

@@ -1,6 +1,7 @@
 mod models;
 pub mod project;
 pub mod supervisor;
+mod templates;
 
 use std::{
     path::Path,
@@ -17,6 +18,15 @@ use tauri::{AppHandle, Manager, RunEvent, State};
 #[tauri::command]
 fn list_sample_projects() -> Vec<ProjectSummary> {
     project::list_sample_projects()
+}
+
+#[tauri::command]
+fn create_project_from_template(
+    parent_dir: String,
+    name: String,
+    template: templates::ProjectTemplate,
+) -> Result<ProjectSummary, String> {
+    templates::create(Path::new(&parent_dir), &name, template).map_err(|err| format!("{err:#}"))
 }
 
 #[tauri::command]
@@ -139,6 +149,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             list_sample_projects,
+            create_project_from_template,
             load_project_metadata,
             get_engine_status,
             get_engine_logs,

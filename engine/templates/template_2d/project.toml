@@ -1,0 +1,9 @@
+schema_version = 1
+
+[project]
+name = "2D Starter"
+default_mode = "2d"
+startup_scene = "scenes/main.level.ron"
+
+[window]
+title = "2D Starter"

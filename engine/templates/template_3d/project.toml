@@ -1,0 +1,9 @@
+schema_version = 1
+
+[project]
+name = "3D Starter"
+default_mode = "3d"
+startup_scene = "scenes/main.level.ron"
+
+[window]
+title = "3D Starter"

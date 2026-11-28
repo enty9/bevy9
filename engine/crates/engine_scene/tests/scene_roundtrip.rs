@@ -385,6 +385,34 @@ fn sample_sandbox_scenes_load_cleanly() {
 }
 
 #[test]
+fn project_template_startup_scenes_load_with_one_active_game_camera() {
+    for mode in [WorldMode::Mode2D, WorldMode::Mode3D, WorldMode::Hybrid] {
+        let template = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../../templates/template_{mode}"));
+        let (manifest, paths) = engine_core::ProjectManifest::load_from_dir(template).unwrap();
+        assert_eq!(manifest.project.default_mode, mode);
+        let mut app = setup_scene_app(mode, true);
+        let scene = paths.root_dir.join(manifest.project.startup_scene);
+        assert_eq!(
+            load_level_from_file(app.world_mut(), &scene)
+                .unwrap()
+                .world_mode,
+            mode
+        );
+        app.update();
+        let world = app.world_mut();
+        assert_eq!(
+            world
+                .query::<&Camera>()
+                .iter(world)
+                .filter(|c| c.is_active)
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
 fn stage_five_descriptors_round_trip_with_stable_scene_and_asset_references() {
     let mut app = setup_scene_app(WorldMode::Mode3D, true);
     let anchor = EntityGuid::new();
