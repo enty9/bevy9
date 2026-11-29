@@ -106,6 +106,10 @@ export async function loadProjectMetadata(path: string): Promise<ProjectSummary>
   return invoke<ProjectSummary>("load_project_metadata", { path });
 }
 
+export function createProjectFromTemplate(parentDir: string, name: string, template: "2d" | "3d" | "hybrid") {
+  return invoke<ProjectSummary>("create_project_from_template", { parentDir, name, template });
+}
+
 export async function getEngineStatus(): Promise<EngineHostStatus> {
   if (!isTauri()) {
     return DEFAULT_ENGINE_STATUS;
@@ -178,7 +182,7 @@ export async function subscribeEngineLogs(
   });
 }
 
-export async function pickProjectFolder(): Promise<string | null> {
+export async function pickProjectFolder(title = "Select Bevy9 Project Directory"): Promise<string | null> {
   if (!isTauri()) {
     return null;
   }
@@ -186,7 +190,7 @@ export async function pickProjectFolder(): Promise<string | null> {
     open({
       directory: true,
       multiple: false,
-      title: "Select Bevy9 Project Directory",
+      title,
     }),
   );
   return typeof selected === "string" ? selected : null;

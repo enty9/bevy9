@@ -15,7 +15,6 @@ import {
   loadProjectMetadata,
   pickOpenPrefabFile,
   pickOpenSceneFile,
-  pickProjectFolder,
   pickSavePrefabFile,
   pickSaveSceneFile,
   restartEngineHost,
@@ -60,6 +59,8 @@ import {
 import { InspectorPanel } from "./components/InspectorPanel";
 import { OutlinerPanel } from "./components/OutlinerPanel";
 import { Toolbar } from "./components/Toolbar";
+import { ProjectHub } from "./components/ProjectHub";
+import { rememberProject } from "./lib/recentProjects";
 import { ViewportPanel } from "./components/ViewportPanel";
 import { ModelWorkspace } from "./components/ModelWorkspace";
 import { useModelTabs, type ModelTab } from "./lib/modelTabs";
@@ -146,6 +147,8 @@ export type FrameSubscriber = (frame: DecodedViewportFrame) => void;
 
 export function App() {
   const [samples, setSamples] = useState<ProjectSummary[]>([]);
+  const [hubOpen, setHubOpen] = useState(isRunningInTauri);
+  const [bootstrapping, setBootstrapping] = useState(isRunningInTauri);
   const [activeProject, setActiveProject] = useState<ProjectSummary | null>(null);
   const [hostStatus, setHostStatus] = useState<EngineHostStatus>(DEFAULT_ENGINE_STATUS);
   const [ipcState, setIpcState] = useState<IpcConnectionState>("disconnected");
@@ -198,7 +201,6 @@ export function App() {
   }, []);
 
   const frameListenersRef = useRef(new Set<FrameSubscriber>());
-  const autoStartedRef = useRef(false);
 
   const subscribeFrames = useCallback((listener: FrameSubscriber): (() => void) => {
     frameListenersRef.current.add(listener);
@@ -251,8 +253,6 @@ export function App() {
             // Keep existing status.
           }
         }
-      } else if (foundSamples.length > 0) {
-        setActiveProject(foundSamples[0]);
       }
 
       unlisteners.push(
@@ -270,33 +270,16 @@ export function App() {
         }),
       );
 
-      if (
-        isRunningInTauri() &&
-        !autoStartedRef.current &&
-        initialStatus.state === "stopped" &&
-        foundSamples.length > 0
-      ) {
-        autoStartedRef.current = true;
-        const starter = foundSamples[0];
-        setBusy(true);
-        try {
-          const started = await startEngineHost(starter.root_dir);
-          if (active) {
-            setHostStatus(started);
-          }
-        } catch (err) {
-          if (active) {
-            setBannerError(err instanceof Error ? err.message : String(err));
-          }
-        } finally {
-          if (active) {
-            setBusy(false);
-          }
-        }
+      if (active && initialStatus.state === "running") {
+        setHubOpen(false);
       }
     }
 
-    void bootstrap();
+    void bootstrap().catch((err) => {
+      if (active) setBannerError(err instanceof Error ? err.message : String(err));
+    }).finally(() => {
+      if (active) setBootstrapping(false);
+    });
 
     return () => {
       active = false;
@@ -591,7 +574,7 @@ export function App() {
   );
 
   useEffect(() => {
-    if (!brpClient || ipcState !== "connected") {
+    if (hubOpen || !brpClient || ipcState !== "connected") {
       return;
     }
     let unlisten: (() => void) | null = null;
@@ -611,7 +594,7 @@ export function App() {
         unlisten();
       }
     };
-  }, [brpClient, ipcState, activeAssetFolder, handleImportAssetPaths]);
+  }, [hubOpen, brpClient, ipcState, activeAssetFolder, handleImportAssetPaths]);
 
   const handleSpawnAssetInViewport = useCallback(
     async (asset: AssetRecord, vx?: number, vy?: number) => {
@@ -744,41 +727,41 @@ export function App() {
   }, [brpClient]);
 
   const handleStartForProject = useCallback(async (projectDir: string) => {
+    if (hostStatus.state === "running" && projectDir === hostStatus.project_dir) {
+      setHubOpen(false);
+      return;
+    }
     if (models.tabs.length && projectDir !== hostStatus.project_dir) {
       setBannerError("Save or close the model tabs before switching projects.");
       return;
     }
+    if (hostStatus.state === "running" && sceneDirty) {
+      setBannerError("Save the current scene before switching projects.");
+      return;
+    }
     setBusy(true);
     setBannerError(null);
-    if (brpClient && pieActiveRef.current) {
-      await brpClient.pieStop().catch(() => {});
-    }
-    setPieState(DEFAULT_PIE_STATE);
-    setSelection([]);
-    setHierarchy([]);
-    setAssetSnapshot(null);
-    setActiveAssetFolder("");
-    setRegistrySchema(null);
-    setPhysicsDebug(false);
     try {
       const loaded = await loadProjectMetadata(projectDir);
-      setActiveProject(loaded);
+      if (brpClient && pieActiveRef.current) await brpClient.pieStop();
+      setPieState(DEFAULT_PIE_STATE);
+      setSelection([]);
+      setHierarchy([]);
+      setAssetSnapshot(null);
+      setActiveAssetFolder("");
+      setRegistrySchema(null);
+      setPhysicsDebug(false);
       const next = await startEngineHost(loaded.root_dir);
+      setActiveProject(loaded);
       setHostStatus(next);
+      rememberProject(loaded);
+      setHubOpen(false);
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
-  }, [models.tabs.length, hostStatus.project_dir, brpClient]);
-
-  const handleBrowseProject = useCallback(async () => {
-    const folder = await pickProjectFolder();
-    if (!folder) {
-      return;
-    }
-    await handleStartForProject(folder);
-  }, [handleStartForProject]);
+  }, [models.tabs.length, hostStatus.project_dir, hostStatus.state, sceneDirty, brpClient]);
 
   const handleNewScene = useCallback(
     async (name: string, worldMode: WorldMode) => {
@@ -1239,7 +1222,7 @@ export function App() {
 
   useEffect(() => {
     function onWindowKeyDown(event: KeyboardEvent) {
-      if (event.defaultPrevented || models.active) return;
+      if (event.defaultPrevented || models.active || hubOpen) return;
 
       // Escape exits Play-In-Editor immediately from anywhere in the viewport or editor.
       if (
@@ -1376,6 +1359,7 @@ export function App() {
     };
   }, [
     models.active,
+    hubOpen,
     busy,
     brpClient,
     hostStatus.state,
@@ -1455,6 +1439,11 @@ export function App() {
     [models.tabs],
   );
 
+  if (hubOpen) {
+    return <ProjectHub samples={samples} busy={busy || bootstrapping} error={bannerError}
+      onOpen={handleStartForProject} onBack={activeProject ? () => setHubOpen(false) : undefined} />;
+  }
+
   return (
     <div className="editor-shell">
       <Toolbar
@@ -1474,7 +1463,7 @@ export function App() {
         metrics={metrics}
         busy={busy}
         onSelectProject={(dir) => void handleStartForProject(dir)}
-        onBrowseProject={() => void handleBrowseProject()}
+        onBrowseProject={() => { setBannerError(null); setHubOpen(true); }}
         onNewScene={(name, worldMode) => void handleNewScene(name, worldMode)}
         onOpenScene={(path) => void handleOpenScene(path)}
         onSaveScene={() => void handleSaveScene()}

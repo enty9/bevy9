@@ -13,7 +13,7 @@ import {
   StepForward,
   Undo2,
 } from "lucide-react";
-import type { EngineHostStatus, ProjectSummary } from "../lib/tauriBridge";
+import { isRunningInTauri, type EngineHostStatus, type ProjectSummary } from "../lib/tauriBridge";
 import type { IpcConnectionState } from "../protocol/ipcClient";
 import type { BrpClient } from "../protocol/brpClient";
 import { GameplayControls } from "./GameplayControls";
@@ -198,8 +198,8 @@ export function Toolbar({
 
         <button
           type="button"
-          disabled={busy}
-          title="Open project directory"
+          disabled={busy || pieActive || !isRunningInTauri()}
+          title="Open Project Hub"
           onClick={onBrowseProject}
         >
           <FolderOpen size={14} />
