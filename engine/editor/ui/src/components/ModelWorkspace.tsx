@@ -471,7 +471,7 @@ function ModelSurface({
   // Native Blender handles its own shortcuts when focused. Capture Ctrl+S here when the
   // webview holds focus so saving the Blender model never triggers App.tsx scene save.
   useEffect(() => {
-    if (!active) return;
+    if (!active || occluded) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (closing && e.key === "Escape") {
         e.preventDefault();
@@ -489,7 +489,7 @@ function ModelSurface({
     };
     window.addEventListener("keydown", onKeyDown, { capture: true });
     return () => window.removeEventListener("keydown", onKeyDown, { capture: true });
-  }, [active, closing, onCancel]);
+  }, [active, closing, occluded, onCancel]);
 
   if (!active) return null;
 

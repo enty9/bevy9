@@ -143,6 +143,25 @@ button.ghost-btn:hover:not(:disabled) {
 .hub-recent { margin-top: 6px; }
 .hub-recent button:first-child { flex: 1; min-width: 0; }
 
+.project-settings {
+  width: min(620px, 95vw);
+  max-height: 90vh;
+  padding: 20px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  color: var(--text-primary);
+  background: var(--bg-panel);
+}
+.project-settings::backdrop { background: #070a10a8; }
+.project-settings h2 { margin: 0; }
+.project-settings fieldset { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding: 0; border: 0; }
+.project-settings label { display: grid; gap: 4px; }
+.project-settings fieldset > :is(h3, p, table) { grid-column: 1 / -1; margin: 0; }
+.project-settings h3 { padding-top: 8px; }
+.project-settings th { text-align: left; }
+.project-settings input { width: 100%; min-width: 0; }
+.project-settings footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+
 .toolbar {
   height: 44px;
   flex-shrink: 0;

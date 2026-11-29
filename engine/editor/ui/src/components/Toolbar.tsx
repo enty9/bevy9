@@ -9,6 +9,7 @@ import {
   RotateCw,
   Save,
   SaveAll,
+  Settings,
   Square,
   StepForward,
   Undo2,
@@ -43,6 +44,7 @@ interface ToolbarProps {
   busy: boolean;
   onSelectProject: (projectDir: string) => void;
   onBrowseProject: () => void;
+  onProjectSettings: () => void;
   onNewScene: (name: string, worldMode: WorldMode) => void;
   onOpenScene: (explicitPath?: string) => void;
   onSaveScene: () => void;
@@ -78,6 +80,7 @@ export function Toolbar({
   busy,
   onSelectProject,
   onBrowseProject,
+  onProjectSettings,
   onNewScene,
   onOpenScene,
   onSaveScene,
@@ -204,6 +207,10 @@ export function Toolbar({
         >
           <FolderOpen size={14} />
           Project
+        </button>
+        <button type="button" title="Project Settings" aria-label="Project Settings"
+          disabled={!activeProject || busy || pieActive || pieBusy || !isRunningInTauri()} onClick={onProjectSettings}>
+          <Settings size={14} />
         </button>
 
         <div className="toolbar-divider" />

@@ -60,6 +60,7 @@ import { InspectorPanel } from "./components/InspectorPanel";
 import { OutlinerPanel } from "./components/OutlinerPanel";
 import { Toolbar } from "./components/Toolbar";
 import { ProjectHub } from "./components/ProjectHub";
+import { ProjectSettingsDialog } from "./components/ProjectSettingsDialog";
 import { rememberProject } from "./lib/recentProjects";
 import { ViewportPanel } from "./components/ViewportPanel";
 import { ModelWorkspace } from "./components/ModelWorkspace";
@@ -148,6 +149,7 @@ export type FrameSubscriber = (frame: DecodedViewportFrame) => void;
 export function App() {
   const [samples, setSamples] = useState<ProjectSummary[]>([]);
   const [hubOpen, setHubOpen] = useState(isRunningInTauri);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [bootstrapping, setBootstrapping] = useState(isRunningInTauri);
   const [activeProject, setActiveProject] = useState<ProjectSummary | null>(null);
   const [hostStatus, setHostStatus] = useState<EngineHostStatus>(DEFAULT_ENGINE_STATUS);
@@ -574,7 +576,7 @@ export function App() {
   );
 
   useEffect(() => {
-    if (hubOpen || !brpClient || ipcState !== "connected") {
+    if (hubOpen || settingsOpen || !brpClient || ipcState !== "connected") {
       return;
     }
     let unlisten: (() => void) | null = null;
@@ -594,7 +596,7 @@ export function App() {
         unlisten();
       }
     };
-  }, [hubOpen, brpClient, ipcState, activeAssetFolder, handleImportAssetPaths]);
+  }, [hubOpen, settingsOpen, brpClient, ipcState, activeAssetFolder, handleImportAssetPaths]);
 
   const handleSpawnAssetInViewport = useCallback(
     async (asset: AssetRecord, vx?: number, vy?: number) => {
@@ -1222,7 +1224,7 @@ export function App() {
 
   useEffect(() => {
     function onWindowKeyDown(event: KeyboardEvent) {
-      if (event.defaultPrevented || models.active || hubOpen) return;
+      if (event.defaultPrevented || models.active || hubOpen || settingsOpen) return;
 
       // Escape exits Play-In-Editor immediately from anywhere in the viewport or editor.
       if (
@@ -1360,6 +1362,7 @@ export function App() {
   }, [
     models.active,
     hubOpen,
+    settingsOpen,
     busy,
     brpClient,
     hostStatus.state,
@@ -1464,6 +1467,7 @@ export function App() {
         busy={busy}
         onSelectProject={(dir) => void handleStartForProject(dir)}
         onBrowseProject={() => { setBannerError(null); setHubOpen(true); }}
+        onProjectSettings={() => setSettingsOpen(true)}
         onNewScene={(name, worldMode) => void handleNewScene(name, worldMode)}
         onOpenScene={(path) => void handleOpenScene(path)}
         onSaveScene={() => void handleSaveScene()}
@@ -1482,6 +1486,16 @@ export function App() {
         onRestartHost={() => void handleRestartHost()}
         onResetLayout={() => updateLayout(DEFAULT_LAYOUT_STATE)}
       />
+
+      {settingsOpen && activeProject && <ProjectSettingsDialog key={activeProject.root_dir} project={activeProject}
+        mappings={(assetSnapshot?.assets ?? []).map((a) => a.relative_path).filter((p) => p.endsWith(".input.ron"))}
+        onClose={() => setSettingsOpen(false)} onSaved={({ default_mode, startup_scene }) => {
+          const updated = { ...activeProject, default_mode, startup_scene };
+          setActiveProject(updated);
+          setSamples((prev) => prev.map((p) => p.root_dir === updated.root_dir ? updated : p));
+          setSettingsOpen(false);
+          appendLog({ timestamp_ms: Date.now(), level: "info", target: "project", message: "Saved project settings for the next launch." });
+        }} />}
 
       {bannerError && (
         <div className="error-strip">
@@ -1529,7 +1543,7 @@ export function App() {
           <ModelWorkspace
             tabs={models.tabs}
             active={models.active}
-            occluded={nativeDialogOpen}
+            occluded={nativeDialogOpen || settingsOpen}
             select={models.setActive}
             close={models.close}
             onModelSaved={handleModelSaved}

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { RotateCcw, SlidersHorizontal, Volume2, VolumeX } from "lucide-react";
 import type { BrpClient } from "../protocol/brpClient";
+import { audioBuses as buses, type Bus, type BusSettings } from "../lib/projectSettings";
 
 type InputSource =
   | { Key: string }
@@ -22,9 +23,6 @@ interface Bindings {
   }>;
 }
 
-const buses = ["master", "sfx", "music", "ui", "voice"] as const;
-type Bus = (typeof buses)[number];
-type BusSettings = { gain: number; low_pass_hz: number; reverb: number };
 type Mixer = { available: boolean; buses: Record<Bus, BusSettings> };
 
 function sourceName(source: InputSource): string {
