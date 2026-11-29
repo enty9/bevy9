@@ -24,7 +24,6 @@ use engine_assets::{
     register_uuid_asset_source, EngineAssetsPlugin, SharedAssetRegistry,
 };
 use engine_audio::{AudioMixer, AudioOptions, EngineAudioPlugin};
-use engine_core::manifest::settings::RenderProfile;
 use engine_core::{EngineCorePlugin, ProjectManifest, ProjectPaths, WorldMode};
 use engine_editor_bridge::{
     EditorBridgeConfig, EditorBridgePlugin, EditorIpcServer, DEFAULT_BRP_PORT, DEFAULT_IPC_PORT,
@@ -227,11 +226,7 @@ pub fn build_app_with_options(cli: &RuntimeCli, options: RuntimeOptions) -> anyh
             ));
         }
         RuntimeMode::Window | RuntimeMode::Editor => {
-            let (directional, point) = match manifest.defaults.render.profile {
-                RenderProfile::Performance => (1024, 512),
-                RenderProfile::Balanced => (2048, 1024),
-                RenderProfile::Quality => (4096, 2048),
-            };
+            let (directional, point) = manifest.defaults.render.profile.shadow_map_sizes();
             app.insert_resource(bevy::light::DirectionalLightShadowMap { size: directional })
                 .insert_resource(bevy::light::PointLightShadowMap { size: point });
             let window_plugin = if mode == RuntimeMode::Editor {

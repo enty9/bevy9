@@ -69,6 +69,12 @@ impl Plugin for EngineAssetsPlugin {
             AssetRegistry::default()
         };
 
+        if registry.shared().is_packed() {
+            // UUIDs are already mounted. No disk scanning, sidecar writes, DDC or watchers in a game.
+            app.insert_resource(registry.shared())
+                .insert_resource(registry);
+            return;
+        }
         if let Err(err) = registry.scan_all() {
             tracing::warn!(error = %err, "initial AssetRegistry scan failed");
         }

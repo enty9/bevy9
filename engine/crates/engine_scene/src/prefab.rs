@@ -931,6 +931,9 @@ pub fn resolve_prefab_abs_path(
     if inst.prefab_path.is_empty() {
         return None;
     }
+    if let Some(result) = registry.and_then(|r| r.packaged_file(&inst.prefab_path)) {
+        return result.ok();
+    }
     let candidate = Path::new(&inst.prefab_path);
     if candidate.is_absolute() {
         Some(candidate.to_path_buf())
@@ -957,6 +960,10 @@ fn resolve_or_create_prefab_uuid(
             return Some(record.uuid);
         }
 
+        if shared.is_packed() {
+            // The shipped sidecars are authoritative. Don't mint a new UUID for a scratch file.
+            return None;
+        }
         let assets_dir = shared.assets_dir();
         let inside_assets = abs_path.starts_with(&assets_dir)
             || (abs_path.canonicalize().ok().is_some_and(|canon_file| {

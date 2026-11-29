@@ -36,6 +36,17 @@ pub enum RenderProfile {
     Quality,
 }
 
+impl RenderProfile {
+    /// Directional and point-light shadow map resolutions for this preset.
+    pub const fn shadow_map_sizes(self) -> (usize, usize) {
+        match self {
+            Self::Performance => (1024, 512),
+            Self::Balanced => (2048, 1024),
+            Self::Quality => (4096, 2048),
+        }
+    }
+}
+
 /// Defaults correspond to Rapier's 32-bit membership and filter masks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]

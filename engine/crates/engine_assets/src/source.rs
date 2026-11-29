@@ -1,6 +1,6 @@
 //! Custom `uuid://` Bevy [`AssetSourceId`](bevy_asset::io::AssetSourceId) reader resolving [`AssetUuid`]s dynamically.
 
-use std::{fs, path::Path};
+use std::path::Path;
 
 use bevy_app::App;
 use bevy_asset::{
@@ -28,7 +28,7 @@ impl UuidAssetReader {
         Self { registry }
     }
 
-    fn resolve_path(&self, path: &Path) -> Result<std::path::PathBuf, AssetReaderError> {
+    fn load(&self, path: &Path, meta: bool) -> Result<VecReader, AssetReaderError> {
         let raw = path.to_string_lossy();
         let trimmed = raw.trim_start_matches('/');
         let uuid_token = trimmed
@@ -39,38 +39,33 @@ impl UuidAssetReader {
 
         let uuid = AssetUuid::parse_str(uuid_token)
             .map_err(|_| AssetReaderError::NotFound(path.to_path_buf()))?;
+        let mut relative = self
+            .registry
+            .resolve_path(uuid)
+            .ok_or_else(|| AssetReaderError::NotFound(path.into()))?;
+        if meta {
+            relative.push_str(".meta");
+        }
         self.registry
-            .resolve_abs_path(uuid)
-            .ok_or_else(|| AssetReaderError::NotFound(path.to_path_buf()))
+            .read_asset_file(&relative)
+            .map(VecReader::new)
+            .map_err(|err| {
+                if err.kind() == std::io::ErrorKind::NotFound {
+                    AssetReaderError::NotFound(path.into())
+                } else {
+                    err.into()
+                }
+            })
     }
 }
 
 impl AssetReader for UuidAssetReader {
     async fn read<'a>(&'a self, path: &'a Path) -> Result<impl Reader + 'a, AssetReaderError> {
-        let abs = self.resolve_path(path)?;
-        let bytes = fs::read(&abs).map_err(|err| {
-            if err.kind() == std::io::ErrorKind::NotFound {
-                AssetReaderError::NotFound(abs)
-            } else {
-                AssetReaderError::from(err)
-            }
-        })?;
-        Ok(VecReader::new(bytes))
+        self.load(path, false)
     }
 
     async fn read_meta<'a>(&'a self, path: &'a Path) -> Result<impl Reader + 'a, AssetReaderError> {
-        let abs = self.resolve_path(path)?;
-        let mut meta_os = abs.as_os_str().to_os_string();
-        meta_os.push(".meta");
-        let meta_path = std::path::PathBuf::from(meta_os);
-        let bytes = fs::read(&meta_path).map_err(|err| {
-            if err.kind() == std::io::ErrorKind::NotFound {
-                AssetReaderError::NotFound(meta_path)
-            } else {
-                AssetReaderError::from(err)
-            }
-        })?;
-        Ok(VecReader::new(bytes))
+        self.load(path, true)
     }
 
     async fn read_directory<'a>(

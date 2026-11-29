@@ -2,6 +2,7 @@
 
 use bevy_asset::io::{AssetReader, AssetReaderError, Reader};
 use engine_assets::pak::{Compression, PakArchive, PakAssetReader, PakWriter};
+use engine_assets::{SharedAssetRegistry, UuidAssetReader};
 use futures_lite::{future::block_on, StreamExt};
 use std::{
     fs,
@@ -70,6 +71,46 @@ fn corrupt_unused_payload_is_only_checked_when_read() {
     let pak = PakArchive::open(file.path()).unwrap();
     assert_eq!(pak.read("assets/a.meta").unwrap(), b"meta");
     assert!(pak.read("assets/a").is_err());
+}
+
+#[test]
+fn uuid_reader_uses_pak_and_path_only_consumers_share_a_temporary_copy() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let mut writer = PakWriter::new(file.as_file()).unwrap();
+    let content = include_bytes!("../../../samples/sandbox_2d/assets/scripts/player_2d.rhai");
+    let meta = include_bytes!("../../../samples/sandbox_2d/assets/scripts/player_2d.rhai.b9meta");
+    writer
+        .add("content/a.rhai", content, Compression::Zlib)
+        .unwrap();
+    writer
+        .add("content/a.rhai.b9meta", meta, Compression::Stored)
+        .unwrap();
+    writer.finish().unwrap();
+    let pak = Arc::new(PakArchive::open(file.path()).unwrap());
+    let registry = SharedAssetRegistry::from_pak(pak, "content").unwrap();
+    let id = registry.get_by_path("a.rhai").unwrap().uuid;
+    block_on(async {
+        let reader = UuidAssetReader::new(registry.clone());
+        let mut data = Vec::new();
+        reader
+            .read(Path::new(&format!("{id}.rhai")))
+            .await
+            .unwrap()
+            .read_to_end(&mut data)
+            .await
+            .unwrap();
+        assert_eq!(data, content);
+    });
+    assert_eq!(fs::read_dir(registry.assets_dir()).unwrap().count(), 0);
+    let copy = registry.resolve_abs_path(id).unwrap();
+    assert_eq!(fs::read(&copy).unwrap(), content);
+    assert_eq!(
+        registry.packaged_file("content/a.rhai").unwrap().unwrap(),
+        copy
+    );
+    assert!(registry.packaged_file("../a.rhai").unwrap().is_err());
+    drop(registry);
+    assert!(!copy.exists());
 }
 
 #[test]

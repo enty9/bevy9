@@ -1,0 +1,27 @@
+[package]
+name = "engine_player"
+description = "Standalone player for packaged Bevy9 games"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+bevy = { workspace = true, features = ["2d", "3d", "serialize"] }
+bevy_settings.workspace = true
+clap.workspace = true
+engine_assets.workspace = true
+engine_audio.workspace = true
+engine_core.workspace = true
+engine_input.workspace = true
+engine_physics.workspace = true
+engine_scene.workspace = true
+engine_scripting.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+walkdir.workspace = true

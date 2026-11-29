@@ -2879,6 +2879,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "engine_player"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bevy",
+ "bevy-settings",
+ "clap",
+ "engine_assets",
+ "engine_audio",
+ "engine_core",
+ "engine_input",
+ "engine_physics",
+ "engine_scene",
+ "engine_scripting",
+ "tempfile",
+ "walkdir",
+]
+
+[[package]]
 name = "engine_project_settings"
 version = "0.1.0"
 dependencies = [

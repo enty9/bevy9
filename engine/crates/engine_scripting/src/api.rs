@@ -1861,6 +1861,11 @@ fn resolve_audio_clip_path(world: &World, clip: &str) -> Result<PathBuf, String>
         return Ok(abs);
     }
 
+    if let Some(result) = world.get_resource::<AssetRegistry>()
+        .and_then(|r| r.shared().packaged_file(clip))
+    {
+        return result.map_err(|err| format!("packed audio '{clip}': {err}"));
+    }
     let direct = PathBuf::from(clip);
     if direct.is_absolute() {
         return Ok(direct);
@@ -1912,6 +1917,12 @@ fn resolve_prefab_paths(world: &World, raw: &str) -> Result<(PathBuf, String), S
         return Ok((abs, record.relative_path));
     }
 
+    if let Some(result) = world.get_resource::<AssetRegistry>()
+        .and_then(|r| r.shared().packaged_file(raw))
+    {
+        return result.map(|path| (path, raw.to_owned()))
+            .map_err(|err| format!("packed prefab '{raw}': {err}"));
+    }
     let direct = PathBuf::from(raw);
     if direct.is_absolute() {
         return Ok((direct, raw.replace('\\', "/")));

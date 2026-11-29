@@ -381,7 +381,9 @@ impl Plugin for EngineScriptingPlugin {
         if !app.world().contains_resource::<ActiveScriptVoices>() {
             app.init_resource::<ActiveScriptVoices>();
         }
-        if !app.world().contains_resource::<ScriptHotReloadWatcher>() {
+        if app.world().resource::<ScriptHotReloadConfig>().enabled
+            && !app.world().contains_resource::<ScriptHotReloadWatcher>()
+        {
             let mut watcher = ScriptHotReloadWatcher::new();
             if let Some(paths) = app.world().get_resource::<ProjectPaths>() {
                 let scripts_dir = paths.scripts_dir.clone();

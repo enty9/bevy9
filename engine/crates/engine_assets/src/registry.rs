@@ -16,6 +16,8 @@ use engine_protocol::{
 };
 use walkdir::WalkDir;
 
+mod packed;
+
 use crate::{
     error::AssetError,
     meta::{
@@ -40,6 +42,7 @@ struct AssetRegistryInner {
 #[derive(Resource, Clone, Default, Debug)]
 pub struct SharedAssetRegistry {
     inner: Arc<RwLock<AssetRegistryInner>>,
+    packed: Option<Arc<packed::PackedStore>>,
 }
 
 impl SharedAssetRegistry {
@@ -47,6 +50,7 @@ impl SharedAssetRegistry {
     #[must_use]
     pub fn new(assets_dir: PathBuf, scenes_dir: Option<PathBuf>) -> Self {
         Self {
+            packed: None,
             inner: Arc::new(RwLock::new(AssetRegistryInner {
                 assets_dir,
                 scenes_dir,
@@ -75,6 +79,13 @@ impl SharedAssetRegistry {
     pub fn resolve_abs_path(&self, uuid: AssetUuid) -> Option<PathBuf> {
         let guard = self.inner.read().ok()?;
         let rec = guard.by_uuid.get(&uuid)?;
+        if let Some(store) = &self.packed {
+            let key = store.asset_key(&rec.relative_path);
+            drop(guard);
+            return store.materialize(&key)
+                .inspect_err(|err| tracing::error!(%key, %err, "reading packed asset"))
+                .ok();
+        }
         Some(guard.assets_dir.join(Path::new(&rec.relative_path)))
     }
 
@@ -290,6 +301,9 @@ impl AssetRegistry {
 
     /// Performs a full recursive scan of `assets/` (and optional `scenes_dir`), syncing `.b9meta` sidecars and dependency graphs.
     pub fn scan_all(&mut self) -> Result<ScanReport, AssetError> {
+        if self.shared.is_packed() {
+            return Err(AssetError::InvalidData("cannot scan a mounted package".into()));
+        }
         let (assets_dir, scenes_dir, previous_hashes, previous_keys) = {
             let guard = self
                 .shared

@@ -34,6 +34,26 @@ fn check_key(path: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// Converts a project-relative filesystem path to the slash-separated archive key.
+/// Normalizes `.` and platform separators but never resolves `..` against the host filesystem.
+pub fn package_key(path: &Path) -> io::Result<String> {
+    let mut parts = Vec::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => (),
+            std::path::Component::Normal(p) => {
+                parts.push(p.to_str().ok_or_else(|| invalid("non-UTF8 pak path"))?)
+            }
+            _ => return Err(invalid("expected a project-relative pak path")),
+        }
+    }
+    let key = parts.join("/");
+    if !key.is_empty() {
+        check_key(&key)?;
+    }
+    Ok(key)
+}
+
 /// Per-file storage method. The writer keeps incompressible data verbatim.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -265,16 +285,7 @@ impl PakAssetReader {
     }
 
     fn key(&self, path: &Path) -> Result<String, AssetReaderError> {
-        let raw = path.to_str().ok_or_else(|| invalid("non-UTF8 asset key"))?;
-        let raw = if cfg!(windows) {
-            raw.replace('\\', "/")
-        } else {
-            raw.to_owned()
-        };
-        if !raw.is_empty() {
-            check_key(&raw)?;
-        }
-        Ok(format!("{}{raw}", self.prefix))
+        Ok(format!("{}{}", self.prefix, package_key(path)?))
     }
 
     fn bytes(&self, key: &str, path: &Path) -> Result<VecReader, AssetReaderError> {
