@@ -4,6 +4,7 @@ pub mod ddc;
 pub mod error;
 pub mod importers;
 pub mod meta;
+pub mod pak;
 pub mod registry;
 pub mod source;
 pub mod thumbnails;
