@@ -1,0 +1,28 @@
+[package]
+name = "engine_build"
+description = "Reachability, offline cooking and standalone game packaging for Bevy9"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+bevy_app.workspace = true
+bevy_asset.workspace = true
+bevy_image.workspace = true
+clap.workspace = true
+engine_assets.workspace = true
+engine_core.workspace = true
+engine_scripting.workspace = true
+futures-lite.workspace = true
+gltf.workspace = true
+percent-encoding = "2"
+rhai = { workspace = true, features = ["internals"] }
+ron.workspace = true
+serde_json.workspace = true
+tempfile = "3"
+walkdir.workspace = true

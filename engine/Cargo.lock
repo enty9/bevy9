@@ -2782,6 +2782,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "engine_build"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bevy_app",
+ "bevy_asset",
+ "bevy_image",
+ "clap",
+ "engine_assets",
+ "engine_core",
+ "engine_scripting",
+ "futures-lite",
+ "gltf",
+ "percent-encoding",
+ "rhai",
+ "ron",
+ "serde_json",
+ "tempfile",
+ "walkdir",
+]
+
+[[package]]
 name = "engine_core"
 version = "0.1.0"
 dependencies = [

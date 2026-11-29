@@ -14,6 +14,7 @@ members = [
   "crates/engine_editor_bridge",
   "crates/engine_runtime",
   "crates/engine_player",
+  "crates/engine_build",
 ]
 exclude = ["editor/src-tauri"]
 
