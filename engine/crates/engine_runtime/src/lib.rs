@@ -23,13 +23,16 @@ use engine_assets::{
     configure_asset_plugin_for_project, configure_asset_processor_ddc_log,
     register_uuid_asset_source, EngineAssetsPlugin, SharedAssetRegistry,
 };
-use engine_audio::{AudioOptions, EngineAudioPlugin};
+use engine_audio::{AudioMixer, AudioOptions, EngineAudioPlugin};
+use engine_core::manifest::settings::RenderProfile;
 use engine_core::{EngineCorePlugin, ProjectManifest, ProjectPaths, WorldMode};
 use engine_editor_bridge::{
     EditorBridgeConfig, EditorBridgePlugin, EditorIpcServer, DEFAULT_BRP_PORT, DEFAULT_IPC_PORT,
 };
 use engine_input::{EngineInputPlugin, InputContexts, InputDomain, ProjectInputMapping};
-use engine_physics::{EnginePhysicsPlugin, PhysicsDebugPlugin, PhysicsOptions};
+use engine_physics::{
+    CollisionLayers, DefaultCollisionLayers, EnginePhysicsPlugin, PhysicsDebugPlugin, PhysicsOptions,
+};
 use engine_protocol::ViewportCameraMode;
 use engine_render::{EngineRenderPlugin, ViewportConfig};
 use engine_scene::{load_level_from_file, EngineScenePlugin, SceneCameraActivationPolicy};
@@ -184,6 +187,11 @@ pub fn build_app_with_options(cli: &RuntimeCli, options: RuntimeOptions) -> anyh
     let mut app = App::new();
     app.insert_resource(mode)
         .insert_resource(world_mode)
+        .insert_resource(AudioMixer::from(manifest.defaults.audio))
+        .insert_resource(DefaultCollisionLayers(CollisionLayers {
+            memberships: manifest.defaults.physics.memberships,
+            filter: manifest.defaults.physics.filter,
+        }))
         .insert_resource(manifest.clone())
         .insert_resource(shared_registry.clone());
 
@@ -219,6 +227,13 @@ pub fn build_app_with_options(cli: &RuntimeCli, options: RuntimeOptions) -> anyh
             ));
         }
         RuntimeMode::Window | RuntimeMode::Editor => {
+            let (directional, point) = match manifest.defaults.render.profile {
+                RenderProfile::Performance => (1024, 512),
+                RenderProfile::Balanced => (2048, 1024),
+                RenderProfile::Quality => (4096, 2048),
+            };
+            app.insert_resource(bevy::light::DirectionalLightShadowMap { size: directional })
+                .insert_resource(bevy::light::PointLightShadowMap { size: point });
             let window_plugin = if mode == RuntimeMode::Editor {
                 // Start windowless in Offscreen mode so Wayland/X11 never maps a blank window;
                 // detached native windows are spawned dynamically on `ViewportMode::NativeWindow`.

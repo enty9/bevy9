@@ -1,0 +1,13 @@
+[package]
+name = "engine_project_settings"
+description = "Shared project settings schema for the desktop editor and game runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true

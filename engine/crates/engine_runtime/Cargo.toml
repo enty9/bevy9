@@ -46,3 +46,6 @@ bevy = { workspace = true, features = [
   "asset_processor",
   "reflect_functions",
 ] }
+
+[dev-dependencies]
+tempfile = "3"

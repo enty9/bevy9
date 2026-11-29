@@ -1,0 +1,115 @@
+//! Project-wide runtime defaults in `project.toml`. Kept free of Bevy dependencies
+//! so the desktop shell edits the same schema as the engine without linking it.
+
+use serde::{Deserialize, Serialize};
+
+/// Optional top-level manifest sections. Missing sections preserve engine defaults.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RuntimeDefaults {
+    /// Rendering quality for game and editor views.
+    pub render: RenderSettings,
+    /// Collision masks for colliders without explicit layers.
+    pub physics: PhysicsSettings,
+    /// Initial mixer controls (live controls may override them).
+    pub audio: AudioSettings,
+}
+
+/// Rendering configuration.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RenderSettings {
+    /// Shadow-map quality preset.
+    pub profile: RenderProfile,
+}
+
+/// Quality / GPU memory trade-off for shadow maps.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RenderProfile {
+    /// Smaller shadow maps for lower-end GPUs.
+    Performance,
+    /// The engine's standard shadow resolutions.
+    #[default]
+    Balanced,
+    /// Larger, sharper shadow maps.
+    Quality,
+}
+
+/// Defaults correspond to Rapier's 32-bit membership and filter masks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PhysicsSettings {
+    /// Layer bits a collider belongs to.
+    pub memberships: u32,
+    /// Layer bits it accepts for collisions.
+    pub filter: u32,
+}
+
+impl Default for PhysicsSettings {
+    fn default() -> Self {
+        Self {
+            memberships: u32::MAX,
+            filter: u32::MAX,
+        }
+    }
+}
+
+/// Initial settings of one mixer bus.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BusDefaults {
+    /// Linear gain from 0 to 1.
+    pub gain: f32,
+    /// Low-pass cutoff from 20 to 20000 Hz.
+    pub low_pass_hz: f32,
+    /// Reverb send from 0 to 1.
+    pub reverb: f32,
+}
+
+impl Default for BusDefaults {
+    fn default() -> Self {
+        Self {
+            gain: 1.,
+            low_pass_hz: 20_000.,
+            reverb: 0.,
+        }
+    }
+}
+
+/// Project defaults for each supported bus.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioSettings {
+    /// Overall output.
+    pub master: BusDefaults,
+    /// Sound effects.
+    pub sfx: BusDefaults,
+    /// Background music.
+    pub music: BusDefaults,
+    /// UI sounds.
+    pub ui: BusDefaults,
+    /// Voice/dialog.
+    pub voice: BusDefaults,
+}
+
+impl AudioSettings {
+    /// Rejects values outside the mixer limits (including infinities and NaNs).
+    pub fn validate(&self) -> Result<(), String> {
+        for (name, bus) in [
+            ("master", self.master),
+            ("sfx", self.sfx),
+            ("music", self.music),
+            ("ui", self.ui),
+            ("voice", self.voice),
+        ] {
+            if !(0.0..=1.0).contains(&bus.gain)
+                || !(0.0..=1.0).contains(&bus.reverb)
+                || !(20.0..=20_000.0).contains(&bus.low_pass_hz)
+            {
+                return Err(format!("audio.{name}: gain and reverb must be 0–1; low-pass cutoff must be 20–20000 Hz"));
+            }
+        }
+        Ok(())
+    }
+}

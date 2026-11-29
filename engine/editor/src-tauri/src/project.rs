@@ -6,6 +6,8 @@ use std::{
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
+pub(crate) mod settings;
+
 const SUPPORTED_MANIFEST_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,6 +36,8 @@ pub struct ProjectSummary {
 struct RawManifest {
     schema_version: u32,
     project: RawProjectSection,
+    #[serde(flatten)]
+    defaults: engine_project_settings::RuntimeDefaults,
 }
 
 #[derive(Debug, Deserialize)]
@@ -43,10 +47,8 @@ struct RawProjectSection {
     id: String,
     #[serde(default = "default_version")]
     version: String,
-    #[serde(default = "default_mode")]
-    default_mode: String,
-    #[serde(default = "default_startup_scene")]
-    startup_scene: String,
+    #[serde(flatten)]
+    startup: settings::StartupSettings,
     #[serde(default = "default_assets_dir")]
     assets_dir: String,
     #[serde(default = "default_scenes_dir")]
@@ -60,7 +62,7 @@ fn default_version() -> String {
 }
 
 fn default_mode() -> String {
-    "hybrid".to_owned()
+    "3d".to_owned()
 }
 
 fn default_startup_scene() -> String {
@@ -181,22 +183,12 @@ pub fn load_project_summary(path: &Path) -> anyhow::Result<ProjectSummary> {
             canonical_manifest.display()
         )
     })?;
-    let parsed: RawManifest = toml::from_str(&content).with_context(|| {
+    let parsed = parse_manifest(&content).with_context(|| {
         format!(
             "failed to parse project manifest '{}'",
             canonical_manifest.display()
         )
     })?;
-
-    if parsed.schema_version != SUPPORTED_MANIFEST_VERSION {
-        anyhow::bail!(
-            "unsupported schema_version {} (expected {SUPPORTED_MANIFEST_VERSION})",
-            parsed.schema_version
-        );
-    }
-    if parsed.project.name.trim().is_empty() {
-        anyhow::bail!("project.name must not be empty");
-    }
 
     let root_dir = canonical_manifest
         .parent()
@@ -214,8 +206,8 @@ pub fn load_project_summary(path: &Path) -> anyhow::Result<ProjectSummary> {
         name: parsed.project.name,
         id: parsed.project.id,
         version: parsed.project.version,
-        default_mode: parsed.project.default_mode,
-        startup_scene: parsed.project.startup_scene,
+        default_mode: parsed.project.startup.default_mode,
+        startup_scene: parsed.project.startup.startup_scene,
         root_dir: root_dir.display().to_string(),
         manifest_path: canonical_manifest.display().to_string(),
         assets_dir: assets_dir.display().to_string(),
@@ -223,6 +215,20 @@ pub fn load_project_summary(path: &Path) -> anyhow::Result<ProjectSummary> {
         scripts_dir: scripts_dir.display().to_string(),
         scenes,
     })
+}
+
+fn parse_manifest(content: &str) -> anyhow::Result<RawManifest> {
+    let parsed: RawManifest = toml::from_str(content)?;
+    anyhow::ensure!(
+        parsed.schema_version == SUPPORTED_MANIFEST_VERSION,
+        "unsupported schema_version {} (expected {SUPPORTED_MANIFEST_VERSION})",
+        parsed.schema_version
+    );
+    anyhow::ensure!(
+        !parsed.project.name.trim().is_empty(),
+        "project.name must not be empty"
+    );
+    Ok(parsed)
 }
 
 fn collect_level_files(root_dir: &Path, dir: &Path, out: &mut Vec<SceneFileEntry>) {

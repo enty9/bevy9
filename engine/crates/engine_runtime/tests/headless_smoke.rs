@@ -41,6 +41,41 @@ fn sample_project_dir(name: &str) -> PathBuf {
 }
 
 #[test]
+fn window_boot_applies_project_settings_without_gpu_or_audio_device() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    fs::create_dir(root.join("scenes")).unwrap();
+    fs::create_dir(root.join("assets")).unwrap();
+    fs::write(root.join("scenes/selected.level.ron"), include_str!("../../../templates/template_2d/scenes/main.level.ron")).unwrap();
+    fs::write(root.join("assets/test.input.ron"), include_str!("../../../samples/sandbox_2d/assets/gameplay.input.ron")).unwrap();
+    fs::write(root.join("project.toml"), r#"
+schema_version = 1
+[project]
+name = "Settings Test"
+default_mode = "2d"
+startup_scene = "scenes/selected.level.ron"
+input_mapping = "test.input.ron"
+[render]
+profile = "performance"
+[physics]
+memberships = 2
+filter = 5
+[audio.music]
+gain = 0.25
+"#).unwrap();
+    let cli = RuntimeCli { project: Some(root.into()), ..RuntimeCli::parse_from(["engine_runtime"]) };
+    let app = build_app_with_options(&cli, RuntimeOptions { enable_logging: false, headless_graphics: true }).unwrap();
+    let world = app.world();
+    assert_eq!(world.resource::<ActiveScene>().name, "Main");
+    assert_eq!(*world.resource::<WorldMode>(), WorldMode::Mode2D);
+    assert!(world.contains_resource::<ProjectInputMapping>());
+    assert_eq!(world.resource::<bevy::light::DirectionalLightShadowMap>().size, 1024);
+    let layers = world.resource::<engine_physics::DefaultCollisionLayers>().0;
+    assert_eq!((layers.memberships, layers.filter), (2, 5));
+    assert_eq!(world.resource::<engine_audio::AudioMixer>().music.gain, 0.25);
+}
+
+#[test]
 fn cli_parses_headless_and_editor_flags() {
     let cli = RuntimeCli::try_parse_from([
         "engine_runtime",

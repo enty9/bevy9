@@ -110,6 +110,28 @@ impl AudioMixer {
     }
 }
 
+impl From<engine_core::manifest::settings::BusDefaults> for BusSettings {
+    fn from(bus: engine_core::manifest::settings::BusDefaults) -> Self {
+        Self {
+            gain: bus.gain,
+            low_pass_hz: bus.low_pass_hz,
+            reverb: bus.reverb,
+        }
+    }
+}
+
+impl From<engine_core::manifest::settings::AudioSettings> for AudioMixer {
+    fn from(audio: engine_core::manifest::settings::AudioSettings) -> Self {
+        Self {
+            master: audio.master.into(),
+            sfx: audio.sfx.into(),
+            music: audio.music.into(),
+            ui: audio.ui.into(),
+            voice: audio.voice.into(),
+        }
+    }
+}
+
 impl BusSettings {
     fn sanitized(self) -> Self {
         Self {

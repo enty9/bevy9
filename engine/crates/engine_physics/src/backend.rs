@@ -294,6 +294,7 @@ macro_rules! backend {
             characters: Query<'w, 's, (Entity, &'static $controller, &'static mut $motion)>,
             transforms: TransformHelper<'w, 's>,
             guids: Option<Res<'w, EntityGuidMap>>,
+            default_layers: Res<'w, DefaultCollisionLayers>,
             extras: Extras<'w, 's>,
         }
 
@@ -390,7 +391,7 @@ macro_rules! backend {
                     descriptor: &**descriptor,
                     revision: descriptor.last_changed(),
                     material: material.copied().unwrap_or_default(),
-                    layers: layers.copied().unwrap_or_default(),
+                    layers: layers.copied().unwrap_or(scene.default_layers.0),
                     sensor,
                     scale: dimensions(transform.scale),
                     asset_version: scene.extras.asset_version(descriptor),

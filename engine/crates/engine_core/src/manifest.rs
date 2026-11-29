@@ -6,6 +6,7 @@ use std::{
 };
 
 use bevy_ecs::resource::Resource;
+pub use engine_project_settings as settings;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
@@ -131,7 +132,7 @@ impl Default for WindowConfig {
 }
 
 /// Parsed representation of `project.toml`, stored as an ECS [`Resource`].
-#[derive(Resource, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Resource, Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProjectManifest {
     /// Manifest format version (`CURRENT_MANIFEST_VERSION`).
     pub schema_version: u32,
@@ -140,6 +141,9 @@ pub struct ProjectManifest {
     /// Default runtime window configuration.
     #[serde(default)]
     pub window: WindowConfig,
+    /// Project render, physics and audio defaults.
+    #[serde(flatten)]
+    pub defaults: settings::RuntimeDefaults,
 }
 
 /// Resolved filesystem paths for an active engine project.
@@ -178,6 +182,7 @@ impl ProjectManifest {
                 title: window_title,
                 ..WindowConfig::default()
             },
+            defaults: Default::default(),
         }
     }
 
@@ -221,7 +226,10 @@ impl ProjectManifest {
             ));
         }
 
-        Ok(())
+        self.defaults
+            .audio
+            .validate()
+            .map_err(ProjectManifestError::Validation)
     }
 
     /// Resolves relative project directories against `root_dir`.

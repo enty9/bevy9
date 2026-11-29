@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+  "crates/engine_project_settings",
   "crates/engine_core",
   "crates/engine_protocol",
   "crates/engine_assets",
@@ -34,6 +35,7 @@ unwrap_or_default = "warn"
 semicolon_if_nothing_returned = "warn"
 
 [workspace.dependencies]
+engine_project_settings = { path = "crates/engine_project_settings" }
 engine_core = { path = "crates/engine_core" }
 engine_protocol = { path = "crates/engine_protocol" }
 engine_assets = { path = "crates/engine_assets" }

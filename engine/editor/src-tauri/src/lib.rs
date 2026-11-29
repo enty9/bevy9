@@ -12,6 +12,7 @@ use std::{
 };
 
 use project::ProjectSummary;
+use project::settings::{self, ProjectSettings};
 use supervisor::{EngineHostStatus, EngineLogMessage, EngineSupervisor};
 use tauri::{AppHandle, Manager, RunEvent, State};
 
@@ -32,6 +33,20 @@ fn create_project_from_template(
 #[tauri::command]
 fn load_project_metadata(path: String) -> Result<ProjectSummary, String> {
     project::load_project_summary(Path::new(&path)).map_err(|err| format!("{err:#}"))
+}
+
+#[tauri::command]
+fn load_project_settings(root: String) -> Result<ProjectSettings, String> {
+    settings::load(Path::new(&root)).map_err(|err| format!("{err:#}"))
+}
+
+#[tauri::command]
+fn save_project_settings(
+    root: String,
+    expected: ProjectSettings,
+    next: ProjectSettings,
+) -> Result<(), String> {
+    settings::save(Path::new(&root), expected, next).map_err(|err| format!("{err:#}"))
 }
 
 #[tauri::command]
@@ -151,6 +166,8 @@ pub fn run() {
             list_sample_projects,
             create_project_from_template,
             load_project_metadata,
+            load_project_settings,
+            save_project_settings,
             get_engine_status,
             get_engine_logs,
             clear_engine_logs,

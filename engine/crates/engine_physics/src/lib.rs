@@ -90,6 +90,10 @@ impl Default for CollisionLayers {
     }
 }
 
+/// Project defaults used only when a collider has no explicit [`CollisionLayers`].
+#[derive(Resource, Default)]
+pub struct DefaultCollisionLayers(pub CollisionLayers);
+
 /// Material of a collider.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Reflect)]
 #[reflect(Component, Default)]
@@ -407,6 +411,7 @@ impl Plugin for EnginePhysicsPlugin {
     fn build(&self, app: &mut App) {
         register_components(app);
         app.init_resource::<Gravity>()
+            .init_resource::<DefaultCollisionLayers>()
             .init_resource::<PhysicsTimestep>()
             .init_resource::<PhysicsOptions>()
             .init_resource::<PhysicsDebugSelection>()
