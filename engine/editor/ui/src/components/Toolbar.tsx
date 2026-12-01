@@ -3,6 +3,7 @@ import {
   FilePlus2,
   FolderOpen,
   LayoutGrid,
+  Package,
   Pause,
   Play,
   Redo2,
@@ -45,6 +46,7 @@ interface ToolbarProps {
   onSelectProject: (projectDir: string) => void;
   onBrowseProject: () => void;
   onProjectSettings: () => void;
+  onBuildExport: () => void;
   onNewScene: (name: string, worldMode: WorldMode) => void;
   onOpenScene: (explicitPath?: string) => void;
   onSaveScene: () => void;
@@ -81,6 +83,7 @@ export function Toolbar({
   onSelectProject,
   onBrowseProject,
   onProjectSettings,
+  onBuildExport,
   onNewScene,
   onOpenScene,
   onSaveScene,
@@ -211,6 +214,10 @@ export function Toolbar({
         <button type="button" title="Project Settings" aria-label="Project Settings"
           disabled={!activeProject || busy || pieActive || pieBusy || !isRunningInTauri()} onClick={onProjectSettings}>
           <Settings size={14} />
+        </button>
+        <button type="button" title="Build & Export" aria-label="Build & Export"
+          disabled={!activeProject || busy || pieActive || pieBusy || !isRunningInTauri()} onClick={onBuildExport}>
+          <Package size={14} />
         </button>
 
         <div className="toolbar-divider" />

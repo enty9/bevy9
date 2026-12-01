@@ -46,7 +46,13 @@ pub fn plan(project: &Path, include: &[String]) -> Result<BuildPlan> {
         assets_dir: package_key(Path::new(&manifest.project.assets_dir))?,
         ..Default::default()
     };
-    for dir in [&paths.assets_dir, &paths.scripts_dir, &paths.scenes_dir] {
+    // The editor saves new prefabs under <project>/prefabs by default, outside assets/.
+    for dir in [
+        &paths.assets_dir,
+        &paths.scripts_dir,
+        &paths.scenes_dir,
+        &root.join("prefabs"),
+    ] {
         if !dir.try_exists()? {
             continue;
         }

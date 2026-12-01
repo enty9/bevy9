@@ -34,7 +34,11 @@ import type {
   PrefabMemberData,
   SceneTreeNode,
 } from "../protocol/types";
-import { SchemaField, type SceneEntityOption } from "./SchemaField";
+import { defaultAnimation, SPRITE_ANIMATION, type SpriteAnimation } from "../lib/spriteAnimation";
+import { readAssetUuidValue, SchemaField, type SceneEntityOption } from "./SchemaField";
+import { SpriteAnimationEditor } from "./SpriteAnimationEditor";
+import { ModelAnimationEditor } from "./ModelAnimationEditor";
+import { MODEL_ANIMATION, defaultModelGraph, type ModelAnimation } from "../lib/modelAnimation";
 
 interface InspectorPanelProps {
   selectedNode: SceneTreeNode | null;
@@ -88,6 +92,11 @@ export function InspectorPanel({
   const [componentValues, setComponentValues] = useState<Record<string, unknown>>(
     {},
   );
+  const spriteDesc = componentValues["engine_scene::components::SpriteDesc"] as {texture?: unknown} | undefined;
+  const textureUuid = readAssetUuidValue(spriteDesc?.texture);
+  const settings = textureUuid ? assets?.find(asset => asset.uuid === textureUuid)?.import_settings : null;
+  const atlas = settings?.kind === "image" ? settings.atlas_grid : null;
+  const gltfUuid = readAssetUuidValue((componentValues["engine_scene::components::SceneGltfModel"] as {asset?: unknown} | undefined)?.asset);
   const [componentErrors, setComponentErrors] = useState<Record<string, string>>(
     {},
   );
@@ -493,7 +502,7 @@ export function InspectorPanel({
     setErrorBanner(null);
     const defaultValue = typePath === MATERIAL_GRAPH
       ? defaultMaterialGraph(materialDomains[0] ?? "Pbr")
-      : buildDefaultValueForType(typePath, registrySchema);
+      : typePath === MODEL_ANIMATION ? defaultModelGraph() : typePath === SPRITE_ANIMATION ? defaultAnimation() : buildDefaultValueForType(typePath, registrySchema);
     try {
       await brpClient.addComponent(selectedNode.guid, typePath, defaultValue);
       setComponentValues((prev) => ({
@@ -849,6 +858,17 @@ export function InspectorPanel({
                           }
                           onComponentChanged(false);
                         }}
+                      />
+                    ) : typePath === MODEL_ANIMATION && brpClient ? (
+                      <ModelAnimationEditor key={`${selectedNode.guid}:${gltfUuid}`}
+                        value={componentValues[typePath] as ModelAnimation} asset={assets?.find(a => a.uuid === gltfUuid)}
+                        client={brpClient} assets={assets ?? []} onApply={v => handleFieldMutate(typePath, v, true)} />
+                    ) : typePath === SPRITE_ANIMATION ? (
+                      <SpriteAnimationEditor
+                        key={`${selectedNode.guid}:${JSON.stringify(componentValues[typePath])}`}
+                        value={componentValues[typePath] as SpriteAnimation}
+                        atlasSize={atlas ? atlas.columns * atlas.rows : null}
+                        onApply={v => handleFieldMutate(typePath, v, true)}
                       />
                     ) : (
                       <SchemaField

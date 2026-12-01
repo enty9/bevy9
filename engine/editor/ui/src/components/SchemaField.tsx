@@ -278,7 +278,7 @@ function inferAssetKindFilter(
   return null;
 }
 
-function readAssetUuidValue(value: unknown): string {
+export function readAssetUuidValue(value: unknown): string {
   if (typeof value === "string") {
     return value;
   }

@@ -46,6 +46,7 @@ import type {
 } from "../protocol/types";
 
 interface ContentBrowserPanelProps {
+  onEditTilemap?: (uuid: string | null) => void;
   onCreateModel?: (path: string) => Promise<string>;
   onOpenModel?: (asset: AssetRecord) => Promise<void>;
   openModelIds: string[];
@@ -132,6 +133,7 @@ function kindShortLabel(kind: AssetKind): string {
 }
 
 export function ContentBrowserPanel({
+  onEditTilemap,
   onCreateModel,
   onOpenModel,
   openModelIds,
@@ -484,6 +486,7 @@ export function ContentBrowserPanel({
   return (
     <div className="content-browser-root">
       <div className="cb-toolbar">
+        {onEditTilemap && <button title="Create a tilemap in this folder" onClick={() => onEditTilemap(null)}>+ Tilemap</button>}
         <div className="cb-breadcrumbs">
           <button
             type="button"
@@ -832,6 +835,7 @@ export function ContentBrowserPanel({
               </button>
             </div>
 
+            {selectedAsset.kind === "tilemap" && onEditTilemap && <button onClick={() => onEditTilemap(selectedAsset.uuid)}>Edit tilemap</button>}
             {isEditableModel(selectedAsset) && (onOpenModel || onSpawnAssetAtCenter) && (
               <div className="model-details-bar">
                 {onOpenModel && (

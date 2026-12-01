@@ -1,4 +1,4 @@
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open, save } from "@tauri-apps/plugin-dialog";
@@ -108,6 +108,14 @@ export async function loadProjectMetadata(path: string): Promise<ProjectSummary>
 
 export function createProjectFromTemplate(parentDir: string, name: string, template: "2d" | "3d" | "hybrid") {
   return invoke<ProjectSummary>("create_project_from_template", { parentDir, name, template });
+}
+
+export type BuildProfile = "debug" | "release";
+
+export function exportGame(project: string, output: string, profile: BuildProfile, run: boolean, log: (line: string) => void) {
+  const onLog = new Channel<string>();
+  onLog.onmessage = log;
+  return invoke<void>("export_game", { project, output, profile, run, onLog });
 }
 
 export async function getEngineStatus(): Promise<EngineHostStatus> {

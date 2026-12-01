@@ -17,6 +17,7 @@ use engine_protocol::{
 use walkdir::WalkDir;
 
 mod packed;
+mod tilemaps;
 
 use crate::{
     error::AssetError,

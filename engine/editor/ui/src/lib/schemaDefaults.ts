@@ -310,7 +310,7 @@ export function getComponentBadgeCategory(
   if (typePath.startsWith("engine_scripting::")) {
     return "Script";
   }
-  if (typePath.startsWith("engine_scene::components::")) {
+  if (["components", "sprite_animation", "model_animation"].some(module => typePath.startsWith(`engine_scene::${module}::`))) {
     return "Scene";
   }
   return null;

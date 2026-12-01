@@ -16,11 +16,12 @@ engine_core = { workspace = true }
 engine_physics = { workspace = true }
 engine_protocol = { workspace = true }
 bevy_app = { workspace = true }
+bevy_animation.workspace = true
 bevy_asset = { workspace = true }
 bevy_camera = { workspace = true }
 bevy_color = { workspace = true }
 bevy_ecs = { workspace = true }
-bevy_gltf = { workspace = true }
+bevy_gltf = { workspace = true, features = ["bevy_animation"] }
 bevy_image = { workspace = true }
 bevy_light = { workspace = true }
 bevy_material = { path = "../../../crates/bevy_material" }
@@ -34,6 +35,7 @@ bevy_shader = { path = "../../../crates/bevy_shader" }
 bevy_shape = { workspace = true }
 bevy_sprite = { workspace = true }
 bevy_sprite_render = { workspace = true }
+bevy_time = { workspace = true }
 bevy_transform = { workspace = true }
 bevy_world_serialization = { workspace = true }
 ron = { workspace = true }

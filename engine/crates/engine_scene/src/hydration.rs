@@ -9,10 +9,11 @@ use bevy_camera::{
 };
 use bevy_color::Color;
 use bevy_ecs::{
+    change_detection::{DetectChanges, Ref},
     component::Component,
     entity::Entity,
     hierarchy::ChildOf,
-    query::{Added, Changed, With, Without},
+    query::{Added, Changed, Or, With, Without},
     system::{Commands, Query, Res, ResMut},
 };
 use bevy_image::{TextureAtlas, TextureAtlasLayout};
@@ -39,6 +40,7 @@ use crate::{
         SceneTilemap, SpriteDesc, StandardMaterialDesc,
     },
     prefab::PrefabInstance,
+    sprite_animation::SpriteAnimation,
 };
 
 /// Internal marker component on the spawned child `WorldAssetRoot` entity for a hydrated [`SceneGltfModel`].
@@ -126,14 +128,26 @@ pub(crate) fn hydrate_2d_meshes_and_materials(
     }
 }
 
+type SpriteDescriptors<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static SpriteDesc,
+        Option<Ref<'static, SpriteAnimation>>,
+        Option<&'static Sprite>,
+    ),
+    Or<(Changed<SpriteDesc>, Changed<SpriteAnimation>)>,
+>;
+
 pub(crate) fn hydrate_sprites(
     mut commands: Commands,
     registry: Option<Res<SharedAssetRegistry>>,
     asset_server: Option<Res<AssetServer>>,
     mut atlas_layouts: Option<ResMut<Assets<TextureAtlasLayout>>>,
-    sprite_query: Query<(Entity, &SpriteDesc), Changed<SpriteDesc>>,
+    sprite_query: SpriteDescriptors,
 ) {
-    for (entity, desc) in &sprite_query {
+    for (entity, desc, animation, previous) in &sprite_query {
         let mut sprite = Sprite {
             color: desc.color,
             custom_size: desc.custom_size,
@@ -146,16 +160,31 @@ pub(crate) fn hydrate_sprites(
             && let Some(handle) = load_image_by_uuid(uuid, reg, server)
         {
             sprite.image = handle;
-            if let (Some(idx), Some(layouts)) = (desc.atlas_index, atlas_layouts.as_deref_mut())
+            // Rebuilding a sprite to flip/tint it during gameplay must not rewind its clip.
+            let index = animation
+                .as_ref()
+                .and_then(|m| {
+                    if !m.is_changed()
+                        && let Some(atlas) = previous.and_then(|s| s.texture_atlas.as_ref())
+                    {
+                        return Some(atlas.index);
+                    }
+                    m.clips.get(m.initial)?.frames.first().copied()
+                })
+                .or(desc.atlas_index);
+            if let (Some(idx), Some(layouts)) = (index, atlas_layouts.as_deref_mut())
                 && let Some(layout) = build_atlas_layout_for_uuid(uuid, reg)
             {
+                let idx = if idx < layout.len() { idx } else { 0 };
                 sprite.texture_atlas = Some(TextureAtlas {
                     layout: layouts.add(layout),
                     index: idx,
                 });
             }
         }
-        commands.entity(entity).insert((sprite, Pickable::default()));
+        commands
+            .entity(entity)
+            .insert((sprite, Pickable::default()));
     }
 }
 
@@ -437,7 +466,7 @@ pub(crate) fn hydrate_cameras(
     cam2d_changed: Query<(Entity, &SceneCamera2d), Changed<SceneCamera2d>>,
     cam2d_all: Query<(Entity, &SceneCamera2d)>,
 ) {
-    let policy_changed = bevy_ecs::change_detection::DetectChanges::is_changed(&policy);
+    let policy_changed = policy.is_changed();
 
     if policy_changed {
         for (entity, desc) in &cam3d_all {

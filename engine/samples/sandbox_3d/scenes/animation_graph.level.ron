@@ -1,0 +1,30 @@
+(
+    schema_version: 1, name: "Pennant animation graph", world_mode: "3d",
+    world: (resources: {}, entities: {
+        4294967294: (components: {
+            "engine_core::guid::EntityGuid": ("10000000-0000-4000-8000-000000000081"),
+            "engine_scene::components::SceneEntity": (),
+            "bevy_ecs::name::Name": "Pennant",
+            "bevy_camera::visibility::Visibility": Inherited,
+            "bevy_transform::components::transform::Transform": (translation: (0,0,0), rotation: (0,0,0,1), scale: (1,1,1)),
+            "engine_scene::components::SceneGltfModel": (asset: Some(("11111111-2222-4333-8444-555555555381")), scene_index: 0, scale_multiplier: 1),
+            "engine_scene::model_animation::ModelAnimation": (initial: 0, states: [
+                (name: "Right", inputs: [(clip: 0, weight: 1)], next: Some(1), events: [(time: 0.5, name: "right", sound: Some(("11111111-2222-4333-8444-555555555322")))]),
+                (name: "Left blend", inputs: [(clip: 0, weight: 0.25), (clip: 1, weight: 0.75)], next: Some(0), events: [(time: 0.5, name: "left", sound: None)]),
+            ]),
+            "engine_scripting::component::ScriptComponent": (enabled: true, script: Some(("11111111-2222-4333-8444-555555555382")), properties: (values: {"hits": Int(0), "last_marker": String("")})),
+        }),
+        4294967293: (components: {
+            "engine_core::guid::EntityGuid": ("10000000-0000-4000-8000-000000000082"),
+            "engine_scene::components::SceneEntity": (), "bevy_ecs::name::Name": "Camera",
+            "bevy_transform::components::transform::Transform": (translation: (0,0.65,3), rotation: (0,0,0,1), scale: (1,1,1)),
+            "engine_scene::components::SceneCamera3d": (active: true, fov_degrees: 45),
+        }),
+        4294967292: (components: {
+            "engine_core::guid::EntityGuid": ("10000000-0000-4000-8000-000000000083"),
+            "engine_scene::components::SceneEntity": (), "bevy_ecs::name::Name": "Sun",
+            "bevy_transform::components::transform::Transform": (translation: (0,2,4), rotation: (0,0,0,1), scale: (1,1,1)),
+            "engine_scene::components::SceneDirectionalLight": (color: Srgba((red: 1, green: 1, blue: 1, alpha: 1)), illuminance: 12000, shadows_enabled: false),
+        }),
+    }),
+)

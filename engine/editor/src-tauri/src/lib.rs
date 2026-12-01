@@ -1,3 +1,4 @@
+mod build_game;
 mod models;
 pub mod project;
 pub mod supervisor;
@@ -163,6 +164,7 @@ pub fn run() {
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
+            build_game::export_game,
             list_sample_projects,
             create_project_from_template,
             load_project_metadata,

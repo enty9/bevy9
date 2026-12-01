@@ -14,15 +14,16 @@ use std::{
     time::Instant,
 };
 
-use bevy_app::{App, TaskPoolPlugin};
+use bevy_app::{App, FixedUpdate, TaskPoolPlugin};
 use bevy_asset::{AssetApp, AssetPlugin};
 use bevy_camera::{Camera, RenderTarget};
 use bevy_ecs::{
+    entity::Entity,
     hierarchy::{ChildOf, Children},
     name::Name,
     query::With,
 };
-use bevy_image::Image;
+use bevy_image::{Image, TextureAtlasLayout};
 use bevy_input::{
     keyboard::KeyCode,
     mouse::{MouseMotion, MouseWheel},
@@ -31,6 +32,7 @@ use bevy_input::{
 use bevy_math::{Quat, Vec3};
 use bevy_mesh::Mesh;
 use bevy_pbr::StandardMaterial;
+use bevy_sprite::Sprite;
 use bevy_sprite_render::ColorMaterial;
 use bevy_time::TimePlugin;
 use bevy_transform::{components::Transform, TransformPlugin};
@@ -49,7 +51,7 @@ use engine_editor_bridge::{
 };
 use engine_input::{EngineInputPlugin, InputContexts, InputDomain};
 use engine_physics::{
-    BodyKind, Collider2D, Collider3D, EnginePhysicsPlugin, PhysicsOptions, PhysicsWorld3D,
+    BodyKind, Collider2D, Collider3D, EnginePhysicsPlugin, PhysicsOptions, PhysicsTimestep, PhysicsWorld3D,
     RigidBody2D, RigidBody3D,
 };
 use engine_protocol::{
@@ -69,8 +71,8 @@ use engine_render::{
     EngineRenderPlugin, OffscreenRenderState, ViewportConfig, ViewportInputQueue,
 };
 use engine_scene::{
-    reset_to_new_scene, spawn_preset, ActiveScene, EngineScenePlugin, PieRuntimeEntity,
-    SceneCamera3d, SceneCameraActivationPolicy, SceneEntity,
+    load_level_from_str, reset_to_new_scene, spawn_preset, ActiveScene, EngineScenePlugin, PieRuntimeEntity,
+    SceneCamera3d, SceneCameraActivationPolicy, SceneEntity, SpriteAnimation, SpriteDesc,
 };
 use engine_scripting::{
     ActiveScriptVoices, EngineScriptingPlugin, PendingScriptContacts, PendingScriptImpulses,
@@ -312,6 +314,10 @@ fn setup_full_pie_app(
         TimePlugin,
         TransformPlugin,
         AssetPlugin {
+            file_path: project_root.map_or_else(
+                || "assets".into(),
+                |root| root.join("assets").to_string_lossy().into_owned(),
+            ),
             use_asset_processor_override: Some(false),
             ..Default::default()
         },
@@ -326,6 +332,7 @@ fn setup_full_pie_app(
         EditorBridgePlugin,
     ))
     .init_asset::<Image>()
+    .init_asset::<TextureAtlasLayout>()
     .init_asset::<Mesh>()
     .init_asset::<StandardMaterial>()
     .init_asset::<ColorMaterial>();
@@ -337,6 +344,128 @@ fn setup_full_pie_app(
     reset_to_new_scene(app.world_mut(), "PIE Test Scene", WorldMode::Mode3D);
     app.update();
     app
+}
+
+#[test]
+fn gltf_blend_graph_samples_bones_and_dispatches_markers_in_pie() {
+    use bevy_animation::{AnimationPlayer, AnimationPlugin};
+    use bevy_gltf::GltfPlugin;
+    use bevy_mesh::skinning::SkinnedMeshInverseBindposes;
+    use bevy_world_serialization::WorldSerializationPlugin;
+
+    let temp = TempDirGuard::new("pie_gltf_graph");
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../samples/sandbox_3d/assets");
+    for file in ["pennant.gltf", "scripts/pennant.rhai", "audio/pickup.wav"] {
+        for path in [file.to_owned(), format!("{file}.b9meta")] {
+            let dst = temp.path.join("assets").join(&path);
+            fs::create_dir_all(dst.parent().unwrap()).unwrap();
+            fs::copy(source.join(path), dst).unwrap();
+        }
+    }
+    let backend = MockAudioBackend::default();
+    let audio = backend.state.clone();
+    let port = allocate_free_port();
+    let mut app = setup_full_pie_app(Some(port), false, Some(&temp.path), Some(backend));
+    app.add_plugins((AnimationPlugin, WorldSerializationPlugin, GltfPlugin::default()))
+        .init_asset::<SkinnedMeshInverseBindposes>();
+    app.world().resource::<bevy_ecs::reflect::AppTypeRegistry>().write().register_derived_types();
+    app.finish();
+    app.cleanup();
+    let meta = call_brp_raw(&mut app, port, "engine.animation.inspect", Some(json!({"uuid":"11111111-2222-4333-8444-555555555381"})));
+    assert_eq!(meta["result"]["skins"][0]["joints"], json!([1, 2]));
+    assert_eq!(meta["result"]["nodes"][1]["children"], json!([2]));
+    assert_eq!(meta["result"]["clips"][0]["duration"], 1.0);
+    assert_eq!(meta["result"]["clips"][0]["channels"][0]["keys"], 3);
+
+    load_level_from_str(app.world_mut(), include_str!("../../../samples/sandbox_3d/scenes/animation_graph.level.ron")).unwrap();
+    app.world_mut().resource_mut::<PhysicsTimestep>().hz = 64.;
+    let mut players = app.world_mut().query::<&AnimationPlayer>();
+    let wait = Instant::now();
+    while players.iter(app.world()).next().is_none() {
+        assert!(wait.elapsed() < Duration::from_secs(8), "glTF scene did not instantiate");
+        app.update();
+        thread::sleep(Duration::from_millis(2));
+    }
+    let tip = app.world_mut().query::<(Entity, &Name)>().iter(app.world()).find(|(_, n)| n.as_str() == "Tip").unwrap().0;
+    let mut scripts = app.world_mut().query::<&ScriptComponent>();
+    PieController::play(app.world_mut()).unwrap();
+    // Let the glTF catalogue finish loading, then use only deterministic fixed steps.
+    while !players.iter(app.world()).any(|p| p.playing_animations().next().is_some()) {
+        assert!(wait.elapsed() < Duration::from_secs(10), "graph did not bind");
+        app.world_mut().run_schedule(FixedUpdate);
+        PieController::pause(app.world_mut()).unwrap();
+        app.update();
+        PieController::play(app.world_mut()).unwrap();
+    }
+    PieController::step(app.world_mut(), 31).unwrap();
+    app.update();
+    let x = app.world().get::<Transform>(tip).unwrap().translation.x;
+    assert!((x - 0.8).abs() < 0.001, "right pose: {x}");
+    assert_eq!(scripts.single(app.world()).unwrap().properties.get_int("hits"), Some(1));
+    assert_eq!(audio.lock().unwrap().played_total, 1);
+    app.world_mut().run_schedule(FixedUpdate);
+    app.update();
+    assert_eq!(app.world().get::<Transform>(tip).unwrap().translation.x, x, "pause freezes pose");
+    PieController::step(app.world_mut(), 64).unwrap();
+    app.update();
+    let x = app.world().get::<Transform>(tip).unwrap().translation.x;
+    assert!((x + 0.4).abs() < 0.001, "25/75 blend: {x}");
+    assert_eq!(scripts.single(app.world()).unwrap().properties.get_int("hits"), Some(2));
+    assert_eq!(audio.lock().unwrap().played_total, 1);
+    PieController::stop(app.world_mut()).unwrap();
+    assert_eq!(scripts.single(app.world()).unwrap().properties.get_int("hits"), Some(0));
+    assert!(app.world().get_entity(tip).is_err());
+    assert!(audio.lock().unwrap().active_voices.is_empty());
+}
+
+#[test]
+fn atlas_clips_transition_only_during_play_and_step_and_reset_on_stop() {
+    let temp = TempDirGuard::new("pie_atlas_clips");
+    let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../samples/sandbox_2d/assets");
+    for file in [
+        "demo.tilemap.ron", "demo.tilemap.ron.b9meta", "tiles_2x2.png", "tiles_2x2.png.b9meta",
+    ] {
+        fs::copy(assets.join(file), temp.path.join("assets").join(file)).unwrap();
+    }
+    let mut app = setup_full_pie_app(None, false, Some(&temp.path), None);
+    let level = include_str!("../../../samples/sandbox_2d/scenes/tilemap_and_clips.level.ron");
+    load_level_from_str(app.world_mut(), level).unwrap();
+    app.world_mut().resource_mut::<PhysicsTimestep>().hz = 64.;
+    app.update();
+
+    let mut animated = app.world_mut().query_filtered::<Entity, With<SpriteAnimation>>();
+    let entity = animated.single(app.world()).unwrap();
+    let frame = |app: &App, e| app.world().get::<Sprite>(e).unwrap().texture_atlas.as_ref().unwrap().index;
+    let quarter_second = |app: &mut App| {
+        for _ in 0..16 {
+            app.world_mut().run_schedule(FixedUpdate);
+        }
+    };
+    quarter_second(&mut app);
+    assert_eq!(frame(&app, entity), 0, "edit mode previews the starting clip");
+    PieController::play(app.world_mut()).unwrap();
+    quarter_second(&mut app);
+    assert_eq!(frame(&app, entity), 1, "intro advances at 4 FPS");
+    PieController::pause(app.world_mut()).unwrap();
+    app.world_mut().get_mut::<SpriteDesc>(entity).unwrap().flip_x = true;
+    app.update();
+    quarter_second(&mut app);
+    assert_eq!(frame(&app, entity), 1, "pause freezes playback, even across rehydration");
+    for expected in [2, 3, 2] {
+        PieController::step(app.world_mut(), 16).unwrap();
+        assert_eq!(frame(&app, entity), expected, "intro hands off to the looping clip");
+    }
+    PieController::stop(app.world_mut()).unwrap();
+    app.update();
+    let entity = animated.single(app.world()).unwrap();
+    assert_eq!(frame(&app, entity), 0, "restore rehydrates the authored starting frame");
+    assert!(!app.world().get::<Sprite>(entity).unwrap().flip_x);
+    app.world_mut().get_mut::<SpriteDesc>(entity).unwrap().atlas_index = Some(3);
+    app.update();
+    assert_eq!(frame(&app, entity), 0, "clip takes precedence over the static atlas index");
+    app.world_mut().entity_mut(entity).remove::<SpriteAnimation>();
+    app.update();
+    assert_eq!(frame(&app, entity), 3, "removing the clip restores the static sprite");
 }
 
 #[test]

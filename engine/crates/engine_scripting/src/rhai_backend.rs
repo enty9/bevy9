@@ -143,6 +143,7 @@ fn find_hook_lines(source_code: &str) -> HashMap<ScriptHook, u32> {
         ScriptHook::OnCollision,
         ScriptHook::OnTriggerEnter,
         ScriptHook::OnTriggerExit,
+        ScriptHook::OnAnimationEvent,
     ];
     for (idx, line_text) in source_code.lines().enumerate() {
         let trimmed = line_text.trim_start();
@@ -196,6 +197,7 @@ fn inspect_hooks(ast: &AST) -> (ScriptHookSet, bool, bool) {
             ("on_collision", 1) => hooks.on_collision = true,
             ("on_trigger_enter", 1) => hooks.on_trigger_enter = true,
             ("on_trigger_exit", 1) => hooks.on_trigger_exit = true,
+            ("on_animation_event", 1) => hooks.on_animation_event = true,
             _ => {}
         }
     }
@@ -400,6 +402,9 @@ impl ScriptBackend for RhaiBackend {
                 &ast,
                 hook.fn_name(),
                 (),
+            ),
+            (ScriptHook::OnAnimationEvent, ScriptHookArgs::AnimationMarker(name)) => self.engine.call_fn_with_options(
+                options, &mut instance.scope, &ast, hook.fn_name(), (name,),
             ),
             (ScriptHook::OnUpdate, ScriptHookArgs::Delta(dt)) => {
                 if on_update_takes_dt {

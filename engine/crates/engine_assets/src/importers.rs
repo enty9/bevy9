@@ -1,12 +1,12 @@
 //! High-level 2D image/atlas and 3D `glTF` asset loading helpers parameterized by `.b9meta` import settings.
 
-use bevy_asset::{AssetServer, Handle, RenderAssetUsages};
-use bevy_gltf::{GltfAssetLabel, GltfLoaderSettings};
+use bevy_asset::{Asset, AssetPath, AssetServer, Handle, RenderAssetUsages};
+use bevy_gltf::{Gltf, GltfAssetLabel, GltfLoaderSettings};
 use bevy_image::{Image, ImageLoaderSettings, ImageSampler, TextureAtlasLayout};
 use bevy_math::UVec2;
 use bevy_world_serialization::WorldAsset;
 use engine_core::AssetUuid;
-use engine_protocol::TextureFilterMode;
+use engine_protocol::{GltfImportSettings, TextureFilterMode};
 
 use crate::registry::SharedAssetRegistry;
 
@@ -71,6 +71,28 @@ pub fn load_gltf_scene_by_uuid(
     let scene_idx = scene_index_override.unwrap_or(0);
     let asset_path = GltfAssetLabel::Scene(scene_idx).from_asset(rel_path);
 
+    let scale = settings.scale.max(0.0001);
+    Some((load_gltf(asset_server, asset_path, settings), scale))
+}
+
+/// Loads the animation catalogue using exactly the same import settings as the model instance.
+pub fn load_animated_gltf(
+    uuid: AssetUuid,
+    reg: &SharedAssetRegistry,
+    server: &AssetServer,
+) -> Option<Handle<Gltf>> {
+    let settings = reg.gltf_settings(uuid)?;
+    if !settings.load_animations {
+        return None;
+    }
+    Some(load_gltf(server, reg.resolve_path(uuid)?.into(), settings))
+}
+
+fn load_gltf<A: Asset>(
+    asset_server: &AssetServer,
+    asset_path: AssetPath<'static>,
+    settings: GltfImportSettings,
+) -> Handle<A> {
     let mesh_usage = if settings.load_meshes {
         RenderAssetUsages::default()
     } else {
@@ -85,7 +107,7 @@ pub fn load_gltf_scene_by_uuid(
     let load_lights = settings.load_lights;
     let load_animations = settings.load_animations;
 
-    let handle = asset_server
+    asset_server
         .load_builder()
         .with_settings::<GltfLoaderSettings>(move |loader_settings| {
             loader_settings.load_meshes = mesh_usage;
@@ -94,7 +116,5 @@ pub fn load_gltf_scene_by_uuid(
             loader_settings.load_lights = load_lights;
             loader_settings.load_animations = load_animations;
         })
-        .load(asset_path);
-
-    Some((handle, settings.scale.max(0.0001)))
+        .load(asset_path)
 }

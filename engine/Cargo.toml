@@ -51,6 +51,7 @@ engine_editor_bridge = { path = "crates/engine_editor_bridge" }
 engine_runtime = { path = "crates/engine_runtime" }
 
 bevy = { path = "..", default-features = false }
+bevy_animation = { path = "../crates/bevy_animation" }
 bevy_app = { path = "../crates/bevy_app" }
 bevy_asset = { path = "../crates/bevy_asset" }
 bevy_camera = { path = "../crates/bevy_camera" }

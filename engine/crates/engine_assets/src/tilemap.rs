@@ -1,6 +1,6 @@
 //! Layered 2D tilemap asset format (`.tilemap.ron`) and Bevy [`AssetLoader`].
 
-use std::{fs, path::Path};
+use std::{fs, io::Write, path::Path};
 
 use bevy_asset::{io::Reader, Asset, AssetLoader, LoadContext};
 use bevy_reflect::{Reflect, TypePath};
@@ -99,40 +99,98 @@ impl Default for TilemapAsset {
     }
 }
 
+impl TilemapAsset {
+    /// Checks atlas arithmetic, row-major layer dimensions and references before hydration or publication.
+    pub fn validate(&self) -> Result<(), AssetError> {
+        let invalid = |reason: &str| AssetError::InvalidData(reason.into());
+        if self.schema_version != CURRENT_TILEMAP_VERSION {
+            return Err(invalid("unsupported tilemap schema_version"));
+        }
+        let atlas = self
+            .grid_columns
+            .checked_mul(self.grid_rows)
+            .filter(|n| (1..=65536).contains(n))
+            .ok_or_else(|| invalid("tileset must have 1–65536 cells"))?;
+        if self.tile_size.contains(&0)
+            || self.grid_columns.checked_mul(self.tile_size[0]).is_none()
+            || self.grid_rows.checked_mul(self.tile_size[1]).is_none()
+        {
+            return Err(invalid("invalid tile size"));
+        }
+        let mut cells = 0u64;
+        for layer in &self.layers {
+            let count = u64::from(layer.width) * u64::from(layer.height);
+            if count == 0 || count != layer.tiles.len() as u64 || count > 1_048_576 - cells {
+                return Err(invalid(
+                    "invalid layer dimensions or map exceeds 1048576 cells",
+                ));
+            }
+            cells += count;
+            if !layer.z_offset.is_finite()
+                || layer.tiles.iter().flatten().any(|i| *i >= atlas)
+                || layer.metadata.iter().any(|m| m.tile_index >= atlas)
+            {
+                return Err(invalid(
+                    "invalid layer depth or tile index outside the tileset",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Loads and validates a [`TilemapAsset`] from a `.tilemap.ron` file on disk.
 pub fn load_tilemap_from_file(path: &Path) -> Result<TilemapAsset, AssetError> {
-    let raw = fs::read_to_string(path).map_err(|source| AssetError::Io {
+    let bytes = fs::read(path).map_err(|source| AssetError::Io {
         path: path.to_path_buf(),
         source,
     })?;
-    let parsed: TilemapAsset = ron::de::from_str(&raw).map_err(|source| AssetError::RonParse {
-        path: path.to_path_buf(),
-        source: Box::new(source),
-    })?;
-    if parsed.schema_version != CURRENT_TILEMAP_VERSION {
-        return Err(AssetError::InvalidData(format!(
-            "unsupported tilemap schema_version {} in '{}' (expected {})",
-            parsed.schema_version,
-            path.display(),
-            CURRENT_TILEMAP_VERSION
-        )));
-    }
+    parse_tilemap(path, &bytes)
+}
+
+pub(crate) fn parse_tilemap(path: &Path, bytes: &[u8]) -> Result<TilemapAsset, AssetError> {
+    let parsed: TilemapAsset =
+        ron::de::from_bytes(bytes).map_err(|source| AssetError::RonParse {
+            path: path.to_path_buf(),
+            source: Box::new(source),
+        })?;
+    parsed.validate()?;
     Ok(parsed)
 }
 
 /// Serializes and writes a [`TilemapAsset`] cleanly as pretty RON to `path`.
 pub fn save_tilemap_to_file(path: &Path, asset: &TilemapAsset) -> Result<(), AssetError> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|source| AssetError::Io {
-            path: parent.to_path_buf(),
-            source,
-        })?;
-    }
+    write_tilemap(path, asset, true)
+}
+
+pub(crate) fn write_tilemap(
+    path: &Path,
+    asset: &TilemapAsset,
+    replace: bool,
+) -> Result<(), AssetError> {
+    asset.validate()?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    fs::create_dir_all(parent).map_err(|source| AssetError::Io {
+        path: parent.to_path_buf(),
+        source,
+    })?;
     let encoded = ron::ser::to_string_pretty(asset, PrettyConfig::default())?;
-    fs::write(path, encoded).map_err(|source| AssetError::Io {
+    let io_error = |source| AssetError::Io {
         path: path.to_path_buf(),
         source,
-    })
+    };
+    let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(io_error)?;
+    tmp.write_all(encoded.as_bytes()).map_err(io_error)?;
+    if replace {
+        tmp.persist(path)
+    } else {
+        tmp.persist_noclobber(path)
+    }
+    .map_err(|e| io_error(e.error))?;
+    Ok(())
 }
 
 /// Bevy [`AssetLoader`] for `.tilemap.ron` files.
@@ -158,20 +216,7 @@ impl AssetLoader for TilemapAssetLoader {
                 path: load_context.path().path().to_path_buf(),
                 source,
             })?;
-        let parsed: TilemapAsset =
-            ron::de::from_bytes(&bytes).map_err(|source| AssetError::RonParse {
-                path: load_context.path().path().to_path_buf(),
-                source: Box::new(source),
-            })?;
-        if parsed.schema_version != CURRENT_TILEMAP_VERSION {
-            return Err(AssetError::InvalidData(format!(
-                "unsupported tilemap schema_version {} in '{}' (expected {})",
-                parsed.schema_version,
-                load_context.path(),
-                CURRENT_TILEMAP_VERSION
-            )));
-        }
-        Ok(parsed)
+        parse_tilemap(load_context.path().path(), &bytes)
     }
 
     fn extensions(&self) -> &[&str] {

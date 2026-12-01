@@ -1,0 +1,6 @@
+(
+    schema_version: 1, uuid: ("11111111-2222-4333-8444-555555555381"), kind: gltf_model,
+    source_hash: "6a3abe12d118a46371b638bfcc627b6d9f15b5d9ef16ac8011c5bebd3e48d0a7", tags: [], dependencies: [],
+    import_settings: (kind: "gltf", scale: 1.0, generate_normals_and_tangents: true, load_meshes: true,
+        load_materials: true, load_cameras: false, load_lights: false, load_animations: true),
+)

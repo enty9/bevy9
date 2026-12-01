@@ -3,10 +3,12 @@
 pub mod components;
 pub mod hydration;
 pub mod material_graph;
+pub mod model_animation;
 pub mod pie;
 pub mod prefab;
 pub mod presets;
 pub mod serialization;
+pub mod sprite_animation;
 
 /// Commonly used scene types and functions.
 pub mod prelude {
@@ -17,6 +19,8 @@ pub mod prelude {
             SceneGltfModel, ScenePointLight, SceneTilemap, SpriteDesc, StandardMaterialDesc,
         },
         hydration::{HydratedGltfModelRoot, HydratedTilemapTile},
+        model_animation::{ModelAnimation, ModelAnimationEvent, ModelAnimationSystems},
+        sprite_animation::{SpriteAnimation, SpriteAnimationSystems, SpriteClip},
         pie::{
             capture_pie_snapshot, clear_pie_scene_entities, restore_pie_snapshot, PieRuntimeEntity,
             PieSnapshot,
@@ -106,6 +110,8 @@ impl Plugin for EngineScenePlugin {
             .register_type::<SceneCameraActivationPolicy>();
         engine_physics::register_components(app);
         engine_audio::register_components(app);
+        sprite_animation::register(app);
+        model_animation::register(app);
 
         if !app.world().contains_resource::<ActiveScene>() {
             let initial_mode = app
@@ -142,6 +148,8 @@ impl Plugin for EngineScenePlugin {
             .allow::<MeshPrimitive2d>()
             .allow::<ColorMaterialDesc>()
             .allow::<SpriteDesc>()
+            .allow::<SpriteAnimation>()
+            .allow::<ModelAnimation>()
             .allow::<SceneGltfModel>()
             .allow::<SceneTilemap>()
             .allow::<SceneCamera3d>()

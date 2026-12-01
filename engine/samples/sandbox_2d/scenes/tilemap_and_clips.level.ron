@@ -1,0 +1,49 @@
+(
+    schema_version: 1,
+    name: "Tilemap and sprite clips",
+    world_mode: "2d",
+    world: (
+        resources: {},
+        entities: {
+            4294967294: (components: {
+                "engine_core::guid::EntityGuid": ("20000000-0000-4000-8000-000000000081"),
+                "engine_scene::components::SceneEntity": (),
+                "bevy_ecs::name::Name": "Tilemap",
+                "bevy_transform::components::transform::Transform": (
+                    translation: (0.0, -48.0, 0.0), rotation: (0.0, 0.0, 0.0, 1.0), scale: (1.0, 1.0, 1.0),
+                ),
+                "bevy_camera::visibility::Visibility": Inherited,
+                "engine_scene::components::SceneTilemap": (asset: Some(("11111111-2222-4333-8444-555555555202")), tile_scale: 1.0),
+                "engine_physics::Collider2D": TilemapCollider(asset: ("11111111-2222-4333-8444-555555555202"), tile_scale: 1.0),
+            }),
+            4294967293: (components: {
+                "engine_core::guid::EntityGuid": ("20000000-0000-4000-8000-000000000082"),
+                "engine_scene::components::SceneEntity": (),
+                "bevy_ecs::name::Name": "Animated tile",
+                "bevy_transform::components::transform::Transform": (
+                    translation: (16.0, 80.0, 1.0), rotation: (0.0, 0.0, 0.0, 1.0), scale: (1.0, 1.0, 1.0),
+                ),
+                "engine_scene::components::SpriteDesc": (
+                    texture: Some(("11111111-2222-4333-8444-555555555201")), atlas_index: Some(0),
+                    color: Srgba((red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)),
+                    custom_size: Some((32.0, 32.0)), flip_x: false, flip_y: false,
+                ),
+                "engine_scene::sprite_animation::SpriteAnimation": (initial: 1, clips: [
+                    (name: "Cycle", frames: [2, 3], fps: 4.0, next: Some(0)),
+                    (name: "Intro", frames: [0, 1], fps: 4.0, next: Some(0)),
+                ]),
+                "engine_physics::RigidBody2D": (kind: Dynamic, velocity: (0.0, 0.0), gravity_scale: 1.0, ccd: true),
+                "engine_physics::Collider2D": Cuboid((16.0, 16.0)),
+            }),
+            4294967292: (components: {
+                "engine_core::guid::EntityGuid": ("20000000-0000-4000-8000-000000000083"),
+                "engine_scene::components::SceneEntity": (),
+                "bevy_ecs::name::Name": "Camera",
+                "bevy_transform::components::transform::Transform": (
+                    translation: (0.0, 0.0, 0.0), rotation: (0.0, 0.0, 0.0, 1.0), scale: (1.0, 1.0, 1.0),
+                ),
+                "engine_scene::components::SceneCamera2d": (active: true, scale: 0.6),
+            }),
+        },
+    ),
+)

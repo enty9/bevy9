@@ -37,12 +37,15 @@ bevy_time = { workspace = true }
 bevy_transform = { workspace = true }
 bevy_window = { workspace = true }
 crossbeam-channel = { workspace = true }
+gltf.workspace = true
 serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
 tungstenite = { workspace = true }
 
 [dev-dependencies]
+bevy_animation.workspace = true
+bevy_gltf.workspace = true
 bevy_image = { workspace = true }
 bevy_pbr = { workspace = true }
 bevy_sprite_render = { workspace = true }

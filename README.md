@@ -47,7 +47,9 @@ bevy9/
     │   ├── engine_scene/         # .level.ron, .prefab.ron, 2D/3D/glTF/Tilemap описатели и гидратация
     │   ├── engine_render/        # Offscreen render-target readback, камеры редактора, picking, 2D/3D gizmos
     │   ├── engine_editor_bridge/ # Кастомные BRP-методы engine.* и WebSocket IPC сервер
-    │   └── engine_runtime/       # Бинарник движка (Headless / Window / Editor Host)
+    │   ├── engine_runtime/       # Бинарник движка (Headless / Window / Editor Host)
+    │   ├── engine_build/         # CLI и библиотека cooking и экспорта игр
+    │   └── engine_player/        # Автономный плеер для game.pak
     ├── editor/
     │   ├── src-tauri/            # Tauri v2 оболочка и супервизор процесса engine_runtime
     │   └── ui/                   # React + TypeScript UI редактора (Vite)
@@ -78,7 +80,30 @@ pnpm --dir engine/editor/ui install
 cd engine/editor/src-tauri && cargo tauri dev
 ```
 
-Редактор автоматически соберёт/запустит `engine_runtime` как дочерний Editor Host и откроет проект из `engine/samples/`. Переключаться между `sandbox_3d`, `sandbox_2d` или открыть произвольный проект с `project.toml` можно прямо из верхней панели.
+На старте Project Hub позволяет создать проект из шаблона, выбрать недавний проект или сэмпл. После выбора редактор соберёт/запустит `engine_runtime` как дочерний Editor Host. Вернуться в Hub можно кнопкой **Project**.
+
+### Экспорт игры
+
+1. Для проверки этапа 7 создайте в Project Hub проект из шаблона **2D** или **3D**. В **Project Settings** укажите стартовую сцену. Сохраните сцену перед экспортом: упаковщик читает данные с диска.
+2. Откройте **Build & Export** (значок коробки рядом с настройками проекта). Выберите профиль **Debug** или **Release** и новую или пустую выходную папку. Нажмите **Build & Run**: в журнале появятся этапы проверки скриптов, cooking, подготовки плеера и упаковки, затем откроется окно игры. Для экспорта без запуска нажмите **Build**.
+3. Перенесите выходную папку целиком и запустите `engine_player` (`engine_player.exe` на Windows) рядом с `project.toml` и `game.pak`. Редактор и исходники для запуска не нужны. Повторите проверку со вторым шаблоном в другой пустой папке.
+
+Панель собирает для текущей платформы и требует Cargo и workspace `engine/` (если он не найден автоматически, задайте `BEVY9_ENGINE_DIR`). [Пример экспорта через CLI и headless-проверки](engine/crates/engine_player/README.md).
+
+### Тайлмапы и спрайт-анимация
+
+1. В Project Hub откройте `sandbox_2d`, затем через **Open Scene** выберите [tilemap_and_clips.level.ron](engine/samples/sandbox_2d/scenes/tilemap_and_clips.level.ron). В **Play** объект **Animated tile** падает на карту: клип `Intro` показывает кадры `0, 1` и переходит к зацикленному `Cycle` (`2, 3`). **Pause** останавливает смену кадров, **Step** продвигает симуляцию на один физический тик, **Stop** возвращает спрайт в исходную позицию на кадр `0`. При 4 FPS и 60 Гц один кадр клипа длится 15 тиков.
+2. Выберите **Animated tile → Inspector → SpriteAnimation**. Измените последовательность, FPS и **On finish** (следующий клип, этот же клип для повтора или **Hold last frame**), нажмите **Apply clips** и запустите PIE. Чтобы анимировать другой спрайт, назначьте `SpriteDesc.texture` изображение с настроенной **Atlas Grid** и добавьте `SpriteAnimation` через Inspector.
+3. В **Content Browser** выберите `demo.tilemap.ron` → **Edit tilemap** либо создайте карту кнопкой **+ Tilemap**. Выберите слой и **Atlas index**. Попробуйте кисть, заливку, ластик и прямоугольник; сетка показывает номера тайлов активного слоя. **Solid on this layer** задаёт коллизию для всех ячеек с выбранным индексом только на этом слое.
+4. Нажмите **Save tilemap**: это сохраняет сам ассет и обновляет его экземпляры. Новую карту перетащите во вьюпорт. Включите **Gameplay → Viewport collider outlines** и сравните контуры с нарисованными тайлами до и после правки. Состав сцены и клипы сохраняются отдельно — через **Save Scene**.
+
+### Граф 3D-анимации
+
+1. Откройте `sandbox_3d` → **Open Scene** → [animation_graph.level.ron](engine/samples/sandbox_3d/scenes/animation_graph.level.ron). Выберите **Pennant → Inspector → ModelAnimation**. В **Skeleton hierarchy** видны кости `Base → Tip`, а в **AnimationClip inspector** — клипы `Lean right` и `Lean left`, их длительность, анимируемый узел, число ключей и интерполяция.
+2. Нажмите **Play**. В первую секунду верхушка вымпела отклонится вправо, во вторую — влево с меньшей амплитудой: состояние **Left blend** смешивает два клипа с весами 0.25 и 0.75. Затем цикл повторится. На отметке 0.5 с состояния **Right** играет `pickup.wav`. [Скрипт на модели](engine/samples/sandbox_3d/assets/scripts/pennant.rhai) получает `on_animation_event(name)` и обновляет свойства `hits` и `last_marker` (кнопка обновления Inspector). **Pause** фиксирует позу, **Step** продвигает её на один тик, **Stop** восстанавливает сцену и сбрасывает счётчик.
+3. В режиме редактирования выберите состояние на схеме. Измените веса входных клипов, переход **On finish** или перетащите ползунок ключа на таймлайне. Ключу можно назначить имя для Rhai, звук шины SFX или оба действия. Нажмите **Apply graph**, затем **Save Scene**. Для другой `.glb`/`.gltf` назначьте ассет в `SceneGltfModel`, включите импорт анимаций и добавьте `ModelAnimation` на ту же сущность.
+
+Переход выполняется в конце самого длинного клипа состояния; короткие клипы удерживают последнюю позу. Переход на себя повторяет состояние, **Hold** оставляет его на последнем кадре.
 
 ### Граф материалов
 

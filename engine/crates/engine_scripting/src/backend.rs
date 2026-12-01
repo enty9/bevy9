@@ -86,6 +86,8 @@ pub enum ScriptHook {
     OnTriggerEnter,
     /// Invoked when a sensor trigger overlap ends (`on_trigger_exit(other)`).
     OnTriggerExit,
+    /// Invoked at a named model animation marker (`on_animation_event(name)`).
+    OnAnimationEvent,
 }
 
 impl ScriptHook {
@@ -99,6 +101,7 @@ impl ScriptHook {
             Self::OnCollision => "on_collision",
             Self::OnTriggerEnter => "on_trigger_enter",
             Self::OnTriggerExit => "on_trigger_exit",
+            Self::OnAnimationEvent => "on_animation_event",
         }
     }
 
@@ -107,7 +110,7 @@ impl ScriptHook {
     pub const fn is_fixed_step(self) -> bool {
         matches!(
             self,
-            Self::OnFixedUpdate | Self::OnCollision | Self::OnTriggerEnter | Self::OnTriggerExit
+            Self::OnFixedUpdate | Self::OnCollision | Self::OnTriggerEnter | Self::OnTriggerExit | Self::OnAnimationEvent
         )
     }
 }
@@ -127,6 +130,8 @@ pub struct ScriptHookSet {
     pub on_trigger_enter: bool,
     /// Script defines `on_trigger_exit(other)`.
     pub on_trigger_exit: bool,
+    /// Script defines `on_animation_event(name)`.
+    pub on_animation_event: bool,
 }
 
 impl ScriptHookSet {
@@ -140,6 +145,7 @@ impl ScriptHookSet {
             ScriptHook::OnCollision => self.on_collision,
             ScriptHook::OnTriggerEnter => self.on_trigger_enter,
             ScriptHook::OnTriggerExit => self.on_trigger_exit,
+            ScriptHook::OnAnimationEvent => self.on_animation_event,
         }
     }
 }
@@ -168,6 +174,8 @@ pub enum ScriptHookArgs {
     Delta(f64),
     /// Contact/trigger counterpart info (`on_collision(other)`, `on_trigger_enter(other)`, `on_trigger_exit(other)`).
     Contact(ScriptContactInfo),
+    /// Authored animation timeline marker name.
+    AnimationMarker(String),
 }
 
 /// Metadata for a compiled script cached inside a [`ScriptBackend`].

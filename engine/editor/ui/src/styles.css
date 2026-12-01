@@ -161,6 +161,15 @@ button.ghost-btn:hover:not(:disabled) {
 .project-settings th { text-align: left; }
 .project-settings input { width: 100%; min-width: 0; }
 .project-settings footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.build-export fieldset { grid-template-columns: auto 1fr; }
+.tilemap-editor fieldset { display: flex; flex-direction: column; gap: 10px; }
+.tile-controls { display: flex; align-items: end; gap: 8px; flex-wrap: wrap; }
+.tile-controls input[type=number] { width: 72px; }
+.tilemap-editor canvas { width: 100%; background: var(--bg-root); touch-action: none; cursor: crosshair; }
+.clip-editor, .clip-editor fieldset, .clip-editor label { display: grid; gap: 5px; min-width: 0; }
+.build-output { display: flex; gap: 6px; align-items: end; }
+.build-output label { flex: 1; min-width: 0; }
+.build-log { max-height: 32vh; overflow: auto; padding: 8px; background: var(--bg-root); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 
 .toolbar {
   height: 44px;
@@ -2576,3 +2585,10 @@ button.ghost-btn:hover:not(:disabled) {
   font-size: 11px;
   color: #ffb8b8;
 }
+.model-state-map { display: grid; gap: .3rem; padding: .5rem; border-inline-start: 2px solid currentColor; }
+.model-state-map button[aria-pressed="true"] { outline: 1px solid currentColor; }
+.model-blend-input { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem; }
+.model-blend-input input { max-width: 5rem; }
+.model-timeline { position: relative; margin: .8rem; border-bottom: 2px solid var(--border-strong); }
+.model-timeline button { position: absolute; transform: translate(-50%, -50%); background: var(--bg-panel); color: var(--text-muted); padding: 1px; border: 0; }
+.model-timeline button[aria-pressed="true"] { color: var(--accent-blue); }

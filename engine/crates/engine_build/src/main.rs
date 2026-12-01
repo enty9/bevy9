@@ -1,7 +1,7 @@
 //! Command-line frontend for the offline exporter.
 
 use clap::Parser;
-use engine_build::{export, BuildOptions, BuildProfile};
+use engine_build::{export, BuildOptions, BuildProfile, BuildProgress};
 use std::path::PathBuf;
 
 #[derive(Parser)]
@@ -13,7 +13,7 @@ struct Cli {
     /// New or empty game output directory.
     #[arg(long)]
     output: PathBuf,
-    /// Use an already-built engine_player (otherwise Cargo builds it).
+    /// Use an already-built `engine_player` (otherwise Cargo builds it).
     #[arg(long, conflicts_with = "target")]
     player: Option<PathBuf>,
     /// Player build profile.
@@ -45,7 +45,18 @@ fn main() -> anyhow::Result<()> {
             target,
             include,
         },
-        |stage| eprintln!("{stage:?}"),
+        |stage| match stage {
+            BuildProgress::Planning => eprintln!("Checking scripts and resolving dependencies…"),
+            BuildProgress::Cooking { files } => eprintln!("Cooking {files} reachable files…"),
+            BuildProgress::Player => eprintln!("Preparing engine_player ({profile:?})…"),
+            BuildProgress::Packing {
+                current,
+                total,
+                key,
+            } => {
+                eprintln!("Packing {current}/{total}: {key}");
+            }
+        },
     )?;
     println!(
         "Exported {} ({} packed files, {} scripts checked)",

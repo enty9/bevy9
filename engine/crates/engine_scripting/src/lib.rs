@@ -51,7 +51,7 @@ use bevy_ecs::{
     reflect::{AppTypeRegistry, ReflectResource},
     resource::Resource,
     schedule::IntoScheduleConfigs,
-    system::{Res, ResMut},
+    system::{Commands, Res, ResMut},
     world::World,
 };
 use bevy_math::{Vec2, Vec3};
@@ -398,6 +398,7 @@ impl Plugin for EngineScriptingPlugin {
         }
 
         app.add_observer(record_collision_event)
+            .add_observer(dispatch_animation_event)
             .add_observer(record_trigger_event)
             .add_systems(
                 Update,
@@ -414,6 +415,26 @@ impl Plugin for EngineScriptingPlugin {
                 dispatch_physics_script_hooks_system.in_set(EngineFixedSet::Gameplay),
             );
     }
+}
+
+fn dispatch_animation_event(event: On<engine_scene::ModelAnimationEvent>, mut commands: Commands) {
+    let owner = event.trigger().target;
+    let marker = event.event().clone();
+    commands.queue(move |world: &mut World| {
+        if world.get_entity(owner).is_err() { return; }
+        if let Some(uuid) = marker.sound {
+            let ctx = entity_diagnostic_context(world, owner);
+            flush_script_commands(world, vec![ScriptCommand::PlayAudioClip {
+                entity: owner, clip: uuid.to_string(), bus: engine_audio::AudioBus::Sfx,
+                gain: 1., pitch: 1., looping: false, streaming: false,
+            }], "AnimationGraph", &ctx, "timeline");
+        }
+        if !marker.name.trim().is_empty() && world.resource::<ScriptExecutionOptions>().enabled {
+            world.resource_scope::<ScriptRuntime, _>(|world, mut runtime| {
+                invoke_entity_hook(world, &mut runtime, owner, ScriptHook::OnAnimationEvent, ScriptHookArgs::AnimationMarker(marker.name));
+            });
+        }
+    });
 }
 
 fn record_collision_event(

@@ -192,7 +192,7 @@ mod tests {
         for change in [
             |s: &mut ProjectSettings| s.project.startup_scene = "missing.level.ron".into(),
             |s: &mut ProjectSettings| {
-                s.project.input_mapping = Some("../content/play.input.ron".into())
+                s.project.input_mapping = Some("../content/play.input.ron".into());
             },
             |s: &mut ProjectSettings| s.defaults.audio.master.low_pass_hz = 0.,
             |s: &mut ProjectSettings| s.project.default_mode = "4d".into(),

@@ -10,29 +10,32 @@ use std::{
     time::Instant,
 };
 
-use bevy_app::{App, TaskPoolPlugin};
+use bevy_app::{App, FixedUpdate, TaskPoolPlugin};
 use bevy_asset::{AssetApp, AssetPlugin};
 use bevy_image::{Image, TextureAtlasLayout};
 use bevy_input::mouse::{MouseMotion, MouseWheel};
+use bevy_math::Vec2;
 use bevy_mesh::Mesh;
 use bevy_pbr::StandardMaterial;
 use bevy_sprite_render::ColorMaterial;
 use bevy_time::TimePlugin;
+use bevy_transform::components::Transform;
 use bevy_window::WindowCloseRequested;
 use bevy_world_serialization::WorldAsset;
 use engine_assets::{
-    save_tilemap_to_file, EngineAssetsPlugin, TilemapAsset, TilemapLayer, CURRENT_TILEMAP_VERSION,
+    EngineAssetsPlugin, TileMetadata, TilemapAsset, TilemapLayer, CURRENT_TILEMAP_VERSION,
 };
 use engine_core::{AssetUuid, EngineCorePlugin, ProjectPaths, WorldMode};
 use engine_editor_bridge::{EditorBridgeConfig, EditorBridgePlugin, EditorIpcServer};
+use engine_physics::{EnginePhysicsPlugin, PhysicsWorld2D};
 use engine_protocol::{
     AssetCreateFolderResult, AssetDeleteResult, AssetImportResult, AssetKind, AssetListResult,
     AssetRecord, AssetSpawnInViewportResult, AssetThumbnailResult, AtlasGridSettings,
-    ClientIpcMessage, HistoryStepResult, ImageImportSettings, ServerIpcMessage,
-    TextureFilterMode, WorldTreeResult, METHOD_ASSET_CREATE_FOLDER, METHOD_ASSET_DELETE,
-    METHOD_ASSET_IMPORT, METHOD_ASSET_LIST, METHOD_ASSET_MOVE, METHOD_ASSET_RESCAN,
-    METHOD_ASSET_SPAWN_IN_VIEWPORT, METHOD_ASSET_THUMBNAIL, METHOD_ASSET_UPDATE_SETTINGS,
-    METHOD_HISTORY_REDO, METHOD_HISTORY_UNDO, METHOD_WORLD_TREE, PROTOCOL_VERSION,
+    ClientIpcMessage, HistoryStepResult, ImageImportSettings, ServerIpcMessage, TextureFilterMode,
+    WorldTreeResult, METHOD_ASSET_CREATE_FOLDER, METHOD_ASSET_DELETE, METHOD_ASSET_IMPORT,
+    METHOD_ASSET_LIST, METHOD_ASSET_MOVE, METHOD_ASSET_SPAWN_IN_VIEWPORT, METHOD_ASSET_THUMBNAIL,
+    METHOD_ASSET_UPDATE_SETTINGS, METHOD_HISTORY_REDO, METHOD_HISTORY_UNDO, METHOD_WORLD_TREE,
+    PROTOCOL_VERSION,
 };
 use engine_render::EngineRenderPlugin;
 use engine_scene::{EngineScenePlugin, SceneGltfModel, SceneTilemap};
@@ -212,8 +215,7 @@ fn wait_for_assets_changed_ipc(
                 }
             }
             Ok(_) => {}
-            Err(tungstenite::Error::Io(err))
-                if err.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(tungstenite::Error::Io(err)) if err.kind() == std::io::ErrorKind::WouldBlock => {}
             Err(err) => panic!("IPC read error: {err}"),
         }
         thread::sleep(Duration::from_millis(8));
@@ -225,7 +227,11 @@ fn wait_for_assets_changed_ipc(
 fn asset_brp_handlers_ipc_safe_delete_and_viewport_spawn_undo_work_end_to_end() {
     let temp = TempProject::new();
     let paths = temp.paths();
-    fs::write(paths.assets_dir.join("seeded_crate.png"), minimal_png_bytes()).unwrap();
+    fs::write(
+        paths.assets_dir.join("seeded_crate.png"),
+        minimal_png_bytes(),
+    )
+    .unwrap();
     fs::write(paths.assets_dir.join("crystal.glb"), minimal_glb_bytes()).unwrap();
 
     let ext_png = temp.external_dir.join("hero_sheet.png");
@@ -257,6 +263,7 @@ fn asset_brp_handlers_ipc_safe_delete_and_viewport_spawn_undo_work_end_to_end() 
             EngineCorePlugin,
             EngineAssetsPlugin,
             EngineScenePlugin,
+            EnginePhysicsPlugin,
             EngineRenderPlugin,
             EditorBridgePlugin,
         ))
@@ -270,7 +277,11 @@ fn asset_brp_handlers_ipc_safe_delete_and_viewport_spawn_undo_work_end_to_end() 
     app.update();
     app.update();
 
-    let ipc_port = app.world().resource::<EditorIpcServer>().bound_addr().port();
+    let ipc_port = app
+        .world()
+        .resource::<EditorIpcServer>()
+        .bound_addr()
+        .port();
     let (mut ws, _) = tungstenite::connect(format!("ws://127.0.0.1:{ipc_port}")).unwrap();
     if let MaybeTlsStream::Plain(tcp) = ws.get_mut() {
         tcp.set_nonblocking(true).unwrap();
@@ -314,7 +325,10 @@ fn asset_brp_handlers_ipc_safe_delete_and_viewport_spawn_undo_work_end_to_end() 
     assert_eq!(imported.imported.len(), 1);
     let sheet_rec = imported.imported[0].clone();
     assert_eq!(sheet_rec.kind, AssetKind::Image);
-    assert_eq!(sheet_rec.relative_path, "textures/characters/hero_sheet.png");
+    assert_eq!(
+        sheet_rec.relative_path,
+        "textures/characters/hero_sheet.png"
+    );
     assert!(Path::new(&paths.assets_dir)
         .join("textures/characters/hero_sheet.png.b9meta")
         .exists());
@@ -363,35 +377,58 @@ fn asset_brp_handlers_ipc_safe_delete_and_viewport_spawn_undo_work_end_to_end() 
     assert_eq!(moved.uuid, sheet_rec.uuid);
     assert_eq!(moved.relative_path, "textures/hero_atlas.png");
 
-    // 4. Create a tilemap referencing `sheet_rec.uuid` and rescan.
-    let tm_path = paths.assets_dir.join("maps/arena.tilemap.ron");
-    save_tilemap_to_file(
-        &tm_path,
-        &TilemapAsset {
-            schema_version: CURRENT_TILEMAP_VERSION,
-            tileset_texture: Some(sheet_rec.uuid),
-            tile_size: [16, 16],
-            grid_columns: 2,
-            grid_rows: 2,
-            layers: vec![TilemapLayer {
-                name: "floor".to_owned(),
-                z_offset: 0.0,
-                visible: true,
-                width: 2,
-                height: 2,
-                tiles: vec![Some(0), Some(1), Some(0), Some(1)],
-                metadata: Vec::new(),
-            }],
-        },
-    )
-    .unwrap();
-    let rescanned: AssetListResult = call_brp_ok(&mut app, brp_port, METHOD_ASSET_RESCAN, None);
-    let tm_rec = rescanned
-        .assets
-        .iter()
-        .find(|a| a.relative_path == "maps/arena.tilemap.ron")
-        .unwrap()
-        .clone();
+    // 4. Author a map through the editor API, then edit without losing UUID or overwriting a stale draft.
+    let mut map = TilemapAsset {
+        schema_version: CURRENT_TILEMAP_VERSION,
+        tileset_texture: Some(sheet_rec.uuid),
+        tile_size: [16, 16],
+        grid_columns: 2,
+        grid_rows: 2,
+        layers: vec![TilemapLayer {
+            name: "floor".to_owned(),
+            z_offset: 0.0,
+            visible: true,
+            width: 2,
+            height: 2,
+            tiles: vec![Some(0), Some(1), Some(0), Some(1)],
+            metadata: Vec::new(),
+        }],
+    };
+    let tm_rec: AssetRecord = call_brp_ok(
+        &mut app,
+        brp_port,
+        "engine.tilemap.save",
+        Some(
+            json!({"map": map, "destination": {"kind":"new", "relative_path":"arena.tilemap.ron"}}),
+        ),
+    );
+    let opened: Value = call_brp_ok(
+        &mut app,
+        brp_port,
+        "engine.tilemap.open",
+        Some(json!({"uuid": tm_rec.uuid})),
+    );
+    assert_eq!(opened["map"], json!(map));
+    map.layers[0].tiles[0] = None;
+    map.layers[0].metadata.push(TileMetadata {
+        tile_index: 1,
+        solid: true,
+        tag: "wall".into(),
+    });
+    let save = json!({"map":map, "destination":{"kind":"existing", "uuid":tm_rec.uuid, "hash":opened["hash"]}});
+    let updated: AssetRecord = call_brp_ok(
+        &mut app,
+        brp_port,
+        "engine.tilemap.save",
+        Some(save.clone()),
+    );
+    assert_eq!(updated.uuid, tm_rec.uuid);
+    assert!(
+        call_brp_raw(&mut app, brp_port, "engine.tilemap.save", Some(save))["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("changed on disk")
+    );
 
     // 5. Safe delete blocks when dependent exists, then succeeds with `force: true`.
     let blocked = call_brp_raw(
@@ -452,8 +489,24 @@ fn asset_brp_handlers_ipc_safe_delete_and_viewport_spawn_undo_work_end_to_end() 
     {
         let mut gltf_q = app.world_mut().query::<&SceneGltfModel>();
         assert_eq!(gltf_q.iter(app.world()).count(), 1);
-        let mut tm_q = app.world_mut().query::<&SceneTilemap>();
-        assert_eq!(tm_q.iter(app.world()).count(), 1);
+        app.world_mut().run_schedule(FixedUpdate);
+        let mut tm_q = app.world_mut().query::<(&SceneTilemap, &Transform)>();
+        let (_, transform) = tm_q.single(app.world()).unwrap();
+        let center = transform.translation.truncate();
+        let physics = app.world().resource::<PhysicsWorld2D>();
+        let cast = |x| {
+            physics.raycast(
+                center + Vec2::new(x, 32.),
+                -Vec2::Y,
+                64.,
+                Default::default(),
+            )
+        };
+        assert!(cast(8.).is_some(), "solid tile column should block a ray");
+        assert!(
+            cast(-8.).is_none(),
+            "empty/decorative tiles should not collide"
+        );
     }
 
     let undo_res: HistoryStepResult = call_brp_ok(&mut app, brp_port, METHOD_HISTORY_UNDO, None);
@@ -475,6 +528,47 @@ fn asset_brp_handlers_ipc_safe_delete_and_viewport_spawn_undo_work_end_to_end() 
         .roots
         .iter()
         .any(|n| n.guid == spawned_tm.guid));
+
+    // Saving a layer edit rebuilds both the existing viewport tiles and its live compound collider.
+    let opened: Value = call_brp_ok(
+        &mut app,
+        brp_port,
+        "engine.tilemap.open",
+        Some(json!({"uuid": tm_rec.uuid})),
+    );
+    map.layers[0].tiles = vec![Some(1), None, None, None];
+    let _: AssetRecord = call_brp_ok(
+        &mut app,
+        brp_port,
+        "engine.tilemap.save",
+        Some(json!({
+            "map": map, "destination": {"kind":"existing", "uuid":tm_rec.uuid, "hash":opened["hash"]}
+        })),
+    );
+    app.update();
+    app.world_mut().run_schedule(FixedUpdate);
+    let mut tile_query = app
+        .world_mut()
+        .query_filtered::<&Transform, bevy_ecs::query::With<engine_scene::HydratedTilemapTile>>();
+    let tile = tile_query
+        .single(app.world())
+        .expect("only the repainted tile should remain");
+    assert_eq!(tile.translation.truncate(), Vec2::new(-8., 8.));
+    let mut tm_q = app
+        .world_mut()
+        .query_filtered::<&Transform, bevy_ecs::query::With<SceneTilemap>>();
+    let center = tm_q.single(app.world()).unwrap().translation.truncate();
+    let physics = app.world().resource::<PhysicsWorld2D>();
+    let cast = |x| {
+        physics.raycast(
+            center + Vec2::new(x, 32.),
+            -Vec2::Y,
+            64.,
+            Default::default(),
+        )
+    };
+    assert!(cast(-8.).is_some());
+    assert!(cast(8.).is_none());
 
     // Confirm AssetsChanged IPC messages flowed over the WS channel.
     wait_for_assets_changed_ipc(&mut app, &mut ws, 1);

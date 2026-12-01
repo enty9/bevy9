@@ -5,6 +5,65 @@ use std::{fs, path::Path};
 use engine_build::plan;
 
 #[test]
+fn scene_reaches_editor_prefab_and_its_asset() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("project.toml"),
+        "schema_version=1\n[project]\nname='Prop'\nstartup_scene='start.ron'",
+    )
+    .unwrap();
+    fs::create_dir(root.join("prefabs")).unwrap();
+    fs::create_dir(root.join("assets")).unwrap();
+    fs::write(
+        root.join("start.ron"),
+        r#"(prefab_path: "prefabs/prop.prefab.ron")"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("prefabs/prop.prefab.ron"),
+        r#"(texture: "prop.png")"#,
+    )
+    .unwrap();
+    fs::write(root.join("prefabs/unused.prefab.ron"), "()").unwrap();
+    fs::write(root.join("assets/prop.png"), []).unwrap();
+    let p = plan(root, &[]).unwrap();
+    assert_eq!(p.dependencies.len(), 3);
+    assert!(p.dependencies["start.ron"].contains("prefabs/prop.prefab.ron"));
+    assert!(p.dependencies["prefabs/prop.prefab.ron"].contains("assets/prop.png"));
+}
+
+#[test]
+fn external_gltf_buffers_and_images_resolve_relative_to_model_within_asset_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("project.toml"),
+        "schema_version=1\n[project]\nname='Model'\nstartup_scene='main.level.ron'",
+    )
+    .unwrap();
+    fs::write(
+        root.join("main.level.ron"),
+        "(model: \"models/a.gltf#Scene0\")",
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("assets/models")).unwrap();
+    fs::write(root.join("assets/data file.bin"), [0; 4]).unwrap();
+    fs::write(root.join("assets/tex.png"), []).unwrap();
+    let model = r#"{"asset":{"version":"2.0"},"buffers":[{"byteLength":4,"uri":"../data%20file.bin"}],"images":[{"uri":"../tex.png"}]}"#;
+    fs::write(root.join("assets/models/a.gltf"), model).unwrap();
+    let p = plan(root, &[]).unwrap();
+    let deps = &p.dependencies["assets/models/a.gltf"];
+    assert!(deps.contains("assets/data file.bin") && deps.contains("assets/tex.png"));
+    fs::write(
+        root.join("assets/models/a.gltf"),
+        model.replace("../tex.png", "../../outside.png"),
+    )
+    .unwrap();
+    assert!(format!("{:#}", plan(root, &[]).unwrap_err()).contains("outside asset source"));
+}
+
+#[test]
 fn sample_graph_follows_scene_properties_and_input_but_skips_unused_assets() {
     for mode in ["2d", "3d"] {
         let dir =

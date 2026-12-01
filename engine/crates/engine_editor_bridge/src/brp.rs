@@ -87,6 +87,7 @@ pub fn build_remote_plugin() -> RemotePlugin {
         .with_method_main(METHOD_PREFAB_LIST, handle_prefab_list)
         .with_method_main(METHOD_VIEWPORT_SET_MODE, handle_viewport_set_mode)
         .with_method_main(METHOD_ASSET_LIST, handle_asset_list)
+        .with_method_main("engine.animation.inspect", crate::animation_inspection::inspect)
         .with_method_main(METHOD_ASSET_IMPORT, handle_asset_import)
         .with_method_main(METHOD_ASSET_MOVE, handle_asset_move)
         .with_method_main(METHOD_ASSET_DELETE, handle_asset_delete)
@@ -95,7 +96,7 @@ pub fn build_remote_plugin() -> RemotePlugin {
         .with_method_main(METHOD_ASSET_THUMBNAIL, handle_asset_thumbnail)
         .with_method_main(METHOD_ASSET_SPAWN_IN_VIEWPORT, handle_asset_spawn_in_viewport)
         .with_method_main(METHOD_ASSET_RESCAN, handle_asset_rescan);
-    let remote = crate::gameplay::register(remote);
+    let remote = crate::gameplay::register(crate::tilemaps::register(remote));
     crate::pie::register(remote)
 }
 
@@ -867,7 +868,7 @@ fn handle_viewport_set_mode(In(params): In<Option<Value>>, world: &mut World) ->
     serialize_result(SetViewportModeResult { mode: params.mode })
 }
 
-fn asset_error_to_brp(err: AssetError) -> BrpError {
+pub(crate) fn asset_error_to_brp(err: AssetError) -> BrpError {
     match err {
         AssetError::HasDependents { uuid, dependents } => BrpError {
             code: error_codes::INVALID_PARAMS,
@@ -895,7 +896,7 @@ fn asset_error_to_brp(err: AssetError) -> BrpError {
     }
 }
 
-fn queue_missing_asset_thumbnails(world: &mut World) {
+pub(crate) fn queue_missing_asset_thumbnails(world: &mut World) {
     let Some(registry) = world.get_resource::<AssetRegistry>().cloned() else {
         return;
     };
@@ -1190,6 +1191,7 @@ fn handle_asset_spawn_in_viewport(In(params): In<Option<Value>>, world: &mut Wor
                         asset: Some(params.uuid),
                         tile_scale: 1.0,
                     },
+                    engine_physics::Collider2D::TilemapCollider { asset: params.uuid, tile_scale: 1.0 },
                 ))
                 .id();
             (entity, guid, format!("Spawn Tilemap {stem}"))

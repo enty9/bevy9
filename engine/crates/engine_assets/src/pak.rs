@@ -42,7 +42,7 @@ pub fn package_key(path: &Path) -> io::Result<String> {
         match component {
             std::path::Component::CurDir => (),
             std::path::Component::Normal(p) => {
-                parts.push(p.to_str().ok_or_else(|| invalid("non-UTF8 pak path"))?)
+                parts.push(p.to_str().ok_or_else(|| invalid("non-UTF8 pak path"))?);
             }
             _ => return Err(invalid("expected a project-relative pak path")),
         }

@@ -1,0 +1,5 @@
+(
+    schema_version: 1, uuid: ("11111111-2222-4333-8444-555555555382"), kind: script,
+    source_hash: "71653f0cca687f33c038efdeb8a4f493892ce050772b248d31afcd614d6a1eec", tags: [], dependencies: [],
+    import_settings: (kind: "generic"),
+)

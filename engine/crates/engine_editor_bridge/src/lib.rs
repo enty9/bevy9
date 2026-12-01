@@ -1,5 +1,7 @@
 //! Editor Host bridge exposing BRP JSON-RPC and a `WebSocket` IPC + frame server.
 
+mod tilemaps;
+mod animation_inspection;
 pub mod brp;
 pub mod config;
 mod gameplay;
@@ -98,6 +100,10 @@ impl Plugin for EditorBridgePlugin {
         app.configure_sets(
             PostUpdate,
             engine_physics::PhysicsDebugSyncSet.run_if(pie::is_editing),
+        );
+        app.configure_sets(FixedUpdate,
+            (engine_scene::SpriteAnimationSystems, engine_scene::ModelAnimationSystems)
+                .run_if(|session: Res<PieSessionState>| session.is_simulating()),
         );
 
         app.add_systems(
