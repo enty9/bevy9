@@ -21,6 +21,11 @@ import {
   sortComponentPaths,
 } from "../lib/schemaDefaults";
 import type { BrpClient } from "../protocol/brpClient";
+import {
+  defaultMaterialGraph, MATERIAL_GRAPH, MESH_PRIMITIVE_2D, MESH_PRIMITIVE_3D, SPRITE_DESC,
+  type MaterialDomain, type MaterialGraph,
+} from "../lib/materialGraph";
+import { MaterialGraphEditor } from "./MaterialGraphEditor";
 import type {
   AssetRecord,
   BrpRegistrySchema,
@@ -72,6 +77,10 @@ export function InspectorPanel({
   onCollapse,
 }: InspectorPanelProps) {
   const pieActive = pieState !== "editing";
+  const materialDomains: MaterialDomain[] = [];
+  if (selectedNode?.components.includes(MESH_PRIMITIVE_3D)) materialDomains.push("Pbr");
+  if (selectedNode?.components.includes(SPRITE_DESC)) materialDomains.push("Sprite");
+  else if (selectedNode?.components.includes(MESH_PRIMITIVE_2D)) materialDomains.push("Unlit", "Mask");
   const [showRuntime, setShowRuntime] = useState(false);
   const [collapsedCards, setCollapsedCards] = useState<Set<string>>(
     () => new Set(),
@@ -92,6 +101,7 @@ export function InspectorPanel({
   const [addSearch, setAddSearch] = useState("");
 
   const fetchTokenRef = useRef(0);
+  const inspectorToken = fetchTokenRef.current;
   const inspectorBodyRef = useRef<HTMLDivElement | null>(null);
   const addMenuAnchorRef = useRef<HTMLDivElement | null>(null);
   const addMenuListRef = useRef<HTMLDivElement | null>(null);
@@ -358,6 +368,10 @@ export function InspectorPanel({
         if (!isComponent) {
           return false;
         }
+        if (typePath === MATERIAL_GRAPH && !selectedNode.components.some(path =>
+          path === MESH_PRIMITIVE_2D || path === MESH_PRIMITIVE_3D || path === SPRITE_DESC)) {
+          return false;
+        }
         if (isComputedRuntimeComponent(typePath) && !needle) {
           return false;
         }
@@ -477,7 +491,9 @@ export function InspectorPanel({
     setAddMenuOpen(false);
     setAddSearch("");
     setErrorBanner(null);
-    const defaultValue = buildDefaultValueForType(typePath, registrySchema);
+    const defaultValue = typePath === MATERIAL_GRAPH
+      ? defaultMaterialGraph(materialDomains[0] ?? "Pbr")
+      : buildDefaultValueForType(typePath, registrySchema);
     try {
       await brpClient.addComponent(selectedNode.guid, typePath, defaultValue);
       setComponentValues((prev) => ({
@@ -818,6 +834,22 @@ export function InspectorPanel({
                       <div className="muted">
                         {loading ? "Loading component..." : "No serialized data"}
                       </div>
+                    ) : typePath === MATERIAL_GRAPH && brpClient ? (
+                      <MaterialGraphEditor
+                        key={`${selectedNode.guid}:${JSON.stringify(componentValues[typePath])}`}
+                        value={componentValues[typePath] as MaterialGraph}
+                        assets={assets ?? []}
+                        domains={materialDomains}
+                        readOnly={pieActive}
+                        onApply={async value => {
+                          await brpClient.setComponent(selectedNode.guid, typePath, value, undefined, "Edit Material Graph");
+                          if (fetchTokenRef.current === inspectorToken) {
+                            setComponentValues(prev => ({ ...prev, [typePath]: value }));
+                            if (prefabRootNode) void fetchPrefabMeta(inspectorToken);
+                          }
+                          onComponentChanged(false);
+                        }}
+                      />
                     ) : (
                       <SchemaField
                         typePath={typePath}
