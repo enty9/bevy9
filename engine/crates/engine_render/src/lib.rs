@@ -1,9 +1,11 @@
 //! 2D/3D editor cameras, procedural grids, and dual Offscreen/NativeWindow `ViewportTransport`.
 
 pub mod camera;
+pub mod debug_view;
 pub mod gizmo;
 pub mod grid;
 pub mod picking;
+pub mod profiler;
 pub mod viewport;
 
 /// Commonly used editor render types.
@@ -53,6 +55,7 @@ pub struct EngineRenderPlugin;
 
 impl Plugin for EngineRenderPlugin {
     fn build(&self, app: &mut App) {
+        app.add_plugins(debug_view::DebugViewPlugin);
         if !app.world().contains_resource::<ViewportConfig>() {
             let camera_mode = match app.world().get_resource::<WorldMode>() {
                 Some(WorldMode::Mode2D) => ViewportCameraMode::Mode2D,

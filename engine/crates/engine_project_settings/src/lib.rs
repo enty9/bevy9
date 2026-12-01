@@ -19,30 +19,35 @@ pub struct RuntimeDefaults {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RenderSettings {
-    /// Shadow-map quality preset.
+    /// Camera effects and shadow-map quality preset.
     pub profile: RenderProfile,
 }
 
-/// Quality / GPU memory trade-off for shadow maps.
+/// Rendering quality / GPU cost trade-off.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RenderProfile {
-    /// Smaller shadow maps for lower-end GPUs.
-    Performance,
-    /// The engine's standard shadow resolutions.
+    /// Small shadow maps and minimal post-processing.
+    #[serde(alias = "performance")]
+    Low,
+    /// Standard shadows and spatial anti-aliasing.
     #[default]
-    Balanced,
-    /// Larger, sharper shadow maps.
-    Quality,
+    #[serde(alias = "balanced")]
+    Medium,
+    /// Temporal anti-aliasing, ambient occlusion and bloom.
+    #[serde(alias = "quality")]
+    High,
+    /// Adds screen-space reflections and volumetric effects.
+    Ultra,
 }
 
 impl RenderProfile {
     /// Directional and point-light shadow map resolutions for this preset.
     pub const fn shadow_map_sizes(self) -> (usize, usize) {
         match self {
-            Self::Performance => (1024, 512),
-            Self::Balanced => (2048, 1024),
-            Self::Quality => (4096, 2048),
+            Self::Low => (1024, 512),
+            Self::Medium => (2048, 1024),
+            Self::High | Self::Ultra => (4096, 2048),
         }
     }
 }

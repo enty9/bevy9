@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { audioBuses, loadProjectSettings, saveProjectSettings, type ProjectSettings } from "../lib/projectSettings";
+import { audioBuses, loadProjectSettings, renderProfileLabel, renderProfiles, saveProjectSettings, type ProjectSettings } from "../lib/projectSettings";
 import type { ProjectSummary } from "../lib/tauriBridge";
 
 interface Props {
@@ -80,9 +80,9 @@ export function ProjectSettingsDialog({ project, mappings, onClose, onSaved }: P
             <input className="text-input" name="mapping" list="settings-mappings" placeholder="None" defaultValue={initial.project.input_mapping} />
             <datalist id="settings-mappings">{mappings.map((path) => <option key={path} value={path} />)}</datalist>
           </label>
-          <label>Render profile (shadow maps)
+          <label>Render profile
             <select className="select-input" name="profile" defaultValue={initial.render.profile}>
-              <option value="performance">Performance</option><option value="balanced">Balanced</option><option value="quality">Quality</option>
+              {renderProfiles.map(profile => <option key={profile} value={profile}>{renderProfileLabel(profile)}</option>)}
             </select>
           </label>
           <h3>Default physics layers</h3>

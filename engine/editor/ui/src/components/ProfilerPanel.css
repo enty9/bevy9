@@ -1,0 +1,12 @@
+.profiler-panel { height: 100%; overflow: auto; padding: 8px 12px; font-size: 12px; }
+.profiler-header { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.profiler-metrics { display: flex; flex-wrap: wrap; gap: 6px 16px; }
+.profiler-metrics dd { margin: 3px 0 0; font-weight: 600; }
+.profiler-chart { display: flex; align-items: stretch; height: 42px; gap: 1px; border-bottom: 1px solid #536078; }
+.profiler-chart > div { flex: 1 1 0; max-width: 13px; display: flex; align-items: end; }
+.profiler-chart span { flex: 1; background: #71aaff; }
+.profiler-chart span + span { background: #ecaa62; }
+.profiler-systems { table-layout: fixed; width: 100%; text-align: left; }
+.profiler-systems th, .profiler-systems td { padding: 3px 6px; white-space: nowrap; }
+.profiler-systems th:not(:first-child) { width: 70px; }
+.profiler-systems td:first-child { overflow: hidden; text-overflow: ellipsis; }

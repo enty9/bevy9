@@ -226,9 +226,6 @@ pub fn build_app_with_options(cli: &RuntimeCli, options: RuntimeOptions) -> anyh
             ));
         }
         RuntimeMode::Window | RuntimeMode::Editor => {
-            let (directional, point) = manifest.defaults.render.profile.shadow_map_sizes();
-            app.insert_resource(bevy::light::DirectionalLightShadowMap { size: directional })
-                .insert_resource(bevy::light::PointLightShadowMap { size: point });
             let window_plugin = if mode == RuntimeMode::Editor {
                 // Start windowless in Offscreen mode so Wayland/X11 never maps a blank window;
                 // detached native windows are spawned dynamically on `ViewportMode::NativeWindow`.
@@ -292,7 +289,9 @@ pub fn build_app_with_options(cli: &RuntimeCli, options: RuntimeOptions) -> anyh
             } else {
                 let plugins = DefaultPlugins.set(window_plugin).set(asset_plugin);
 
-                if options.enable_logging {
+                if options.enable_logging && mode == RuntimeMode::Editor {
+                    app.add_plugins(plugins.set(engine_render::profiler::log_plugin()));
+                } else if options.enable_logging {
                     app.add_plugins(plugins);
                 } else {
                     app.add_plugins(plugins.disable::<LogPlugin>());
@@ -314,6 +313,7 @@ pub fn build_app_with_options(cli: &RuntimeCli, options: RuntimeOptions) -> anyh
             }
 
             app.add_plugins(EngineCorePlugin);
+            app.add_plugins(engine_scene::render_quality::RenderQualityPlugin(manifest.defaults.render.profile));
         }
     }
 
@@ -408,6 +408,7 @@ pub fn build_app_with_options(cli: &RuntimeCli, options: RuntimeOptions) -> anyh
             app.add_plugins((
                 MeshPickingPlugin,
                 EngineRenderPlugin,
+                engine_render::profiler::ProfilerPlugin,
                 EditorBridgePlugin,
             ));
             app.add_systems(Startup, log_editor_host_boot);

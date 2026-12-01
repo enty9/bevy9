@@ -24,6 +24,8 @@ import {
   readDraggedAssetFromEvent,
 } from "../lib/assetDrag";
 import type { IpcConnectionState } from "../protocol/ipcClient";
+import type { BrpClient } from "../protocol/brpClient";
+import { RenderViewportControls } from "./RenderViewportControls";
 import type {
   AssetRecord,
   DecodedViewportFrame,
@@ -42,6 +44,7 @@ export type FrameSubscriber = (listener: (frame: DecodedViewportFrame) => void) 
 
 interface ViewportPanelProps {
   sceneName: string;
+  brpClient: BrpClient | null;
   viewportMode: ViewportMode;
   cameraMode: ViewportCameraMode;
   width: number;
@@ -93,6 +96,7 @@ function mapPointerButton(button: number): PointerButtonCode | null {
 
 export function ViewportPanel({
   sceneName,
+  brpClient,
   viewportMode,
   cameraMode,
   width,
@@ -626,6 +630,7 @@ export function ViewportPanel({
             </>
           )}
 
+          {brpClient && <RenderViewportControls client={brpClient} is3d={cameraMode === "3d"} editing={!pieActive} />}
           {onTogglePhysicsDebug && (
             <button
               type="button"

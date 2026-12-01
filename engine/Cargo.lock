@@ -866,10 +866,12 @@ dependencies = [
  "indexmap",
  "log",
  "nonmax",
+ "rand 0.10.3",
  "serde",
  "slotmap",
  "smallvec",
  "thiserror 2.0.21",
+ "tracing",
  "variadics_please",
 ]
 
@@ -2948,11 +2950,15 @@ dependencies = [
  "bevy_asset",
  "bevy_camera",
  "bevy_color",
+ "bevy_dev_tools",
+ "bevy_diagnostic",
  "bevy_ecs",
  "bevy_gizmos",
  "bevy_image",
  "bevy_input",
+ "bevy_log",
  "bevy_math",
+ "bevy_pbr",
  "bevy_picking",
  "bevy_reflect",
  "bevy_render",
@@ -2963,7 +2969,10 @@ dependencies = [
  "crossbeam-channel",
  "engine_core",
  "engine_protocol",
+ "engine_scene",
+ "serde",
  "tracing",
+ "tracing-subscriber",
  "uuid",
 ]
 
@@ -2994,6 +3003,7 @@ name = "engine_scene"
 version = "0.1.0"
 dependencies = [
  "bevy_animation",
+ "bevy_anti_alias",
  "bevy_app",
  "bevy_asset",
  "bevy_camera",
@@ -3011,6 +3021,7 @@ dependencies = [
  "bevy_mesh",
  "bevy_pbr",
  "bevy_picking",
+ "bevy_post_process",
  "bevy_reflect",
  "bevy_render",
  "bevy_shader",

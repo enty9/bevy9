@@ -61,7 +61,7 @@ export function persistLayout(state: DockLayoutState): void {
   }
 }
 
-export type BottomDockTab = "content" | "console";
+export type BottomDockTab = "content" | "console" | "profiler";
 
 interface DockLayoutProps {
   layout: DockLayoutState;
@@ -70,6 +70,7 @@ interface DockLayoutProps {
   center: ReactNode;
   bottomContentBrowser: ReactNode;
   bottomConsole: ReactNode;
+  bottomProfiler: ReactNode;
   activeBottomTab: BottomDockTab;
   onChangeBottomTab: (tab: BottomDockTab) => void;
   consoleBadgeCount?: number;
@@ -85,6 +86,7 @@ export function DockLayout({
   center,
   bottomContentBrowser,
   bottomConsole,
+  bottomProfiler,
   activeBottomTab,
   onChangeBottomTab,
   consoleBadgeCount = 0,
@@ -219,6 +221,13 @@ export function DockLayout({
                   <span className="bottom-tab-badge">{consoleBadgeCount}</span>
                 )}
               </button>
+              <button
+                type="button"
+                className={`bottom-tab-btn ${activeBottomTab === "profiler" ? "active" : ""}`}
+                onClick={() => onChangeBottomTab("profiler")}
+              >
+                Profiler
+              </button>
               <div className="bottom-tabs-spacer" />
               <button
                 type="button"
@@ -229,7 +238,7 @@ export function DockLayout({
               </button>
             </div>
             <div className="bottom-dock-body">
-              {activeBottomTab === "content" ? bottomContentBrowser : bottomConsole}
+              {activeBottomTab === "content" ? bottomContentBrowser : activeBottomTab === "console" ? bottomConsole : bottomProfiler}
             </div>
           </section>
         ) : (
@@ -254,6 +263,10 @@ export function DockLayout({
             >
               Show Console{consoleBadgeCount > 0 ? ` (${consoleBadgeCount})` : ""}
             </button>
+            <button type="button" className="ghost-btn" onClick={() => {
+              onChangeBottomTab("profiler");
+              onChange({ ...layout, bottomCollapsed: false });
+            }}>Show Profiler</button>
           </div>
         )}
       </div>

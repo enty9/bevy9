@@ -9,7 +9,6 @@ use bevy::{
         io::{AssetSourceBuilder, AssetSourceId},
         AssetPlugin,
     },
-    light::{DirectionalLightShadowMap, PointLightShadowMap},
     log::LogPlugin,
     prelude::{
         default, App, AssetApp, AssetServer, DefaultPlugins, Last, MessageWriter, MinimalPlugins,
@@ -81,9 +80,7 @@ pub fn build_game(dir: &Path, headless: bool, max_frames: Option<u32>) -> anyhow
             }),
             ..default()
         }));
-        let (directional, point) = manifest.defaults.render.profile.shadow_map_sizes();
-        app.insert_resource(DirectionalLightShadowMap { size: directional })
-            .insert_resource(PointLightShadowMap { size: point });
+        app.add_plugins(engine_scene::render_quality::RenderQualityPlugin(manifest.defaults.render.profile));
     }
     app.insert_resource(manifest.project.default_mode)
         .insert_resource(AudioMixer::from(manifest.defaults.audio))

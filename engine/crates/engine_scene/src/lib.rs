@@ -7,6 +7,7 @@ pub mod model_animation;
 pub mod pie;
 pub mod prefab;
 pub mod presets;
+pub mod render_quality;
 pub mod serialization;
 pub mod sprite_animation;
 

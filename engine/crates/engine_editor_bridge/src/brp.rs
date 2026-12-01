@@ -86,6 +86,8 @@ pub fn build_remote_plugin() -> RemotePlugin {
         .with_method_main(METHOD_PREFAB_REVERT, handle_prefab_revert)
         .with_method_main(METHOD_PREFAB_LIST, handle_prefab_list)
         .with_method_main(METHOD_VIEWPORT_SET_MODE, handle_viewport_set_mode)
+        .with_method_main("engine.profiler.sample", handle_profiler_sample)
+        .with_method_main("engine.render.settings", handle_render_settings)
         .with_method_main(METHOD_ASSET_LIST, handle_asset_list)
         .with_method_main("engine.animation.inspect", crate::animation_inspection::inspect)
         .with_method_main(METHOD_ASSET_IMPORT, handle_asset_import)
@@ -120,6 +122,49 @@ pub fn build_remote_http_plugin(config: &EditorBridgeConfig) -> RemoteHttpPlugin
 
 fn serialize_result<T: Serialize>(value: T) -> BrpResult {
     serde_json::to_value(value).map_err(BrpError::internal)
+}
+
+fn handle_profiler_sample(In(_): In<Option<Value>>, world: &World) -> BrpResult {
+    serialize_result(world.get_resource::<engine_render::profiler::ProfilerCapture>()
+        .map_or_else(Default::default, engine_render::profiler::ProfilerCapture::sample))
+}
+
+fn handle_render_settings(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
+    use engine_render::debug_view::{ViewportDebugView, wireframe_supported};
+    use engine_scene::render_quality::{RenderProfile, RenderQuality};
+
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum ProfileRequest { Preset(RenderProfile), Project(ProjectProfile) }
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum ProjectProfile { Project }
+    #[derive(Default, serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Request { quality: Option<ProfileRequest>, debug: Option<ViewportDebugView> }
+    #[derive(Serialize)]
+    struct Reply {
+        project: RenderProfile,
+        preview: Option<RenderProfile>,
+        debug: ViewportDebugView,
+        wireframe_supported: bool,
+    }
+
+    let request: Request = params.map_or_else(|| Ok(Request::default()), |v| parse_some(Some(v)))?;
+    let wireframe_supported = wireframe_supported(world);
+    if request.debug == Some(ViewportDebugView::Wireframe) && !wireframe_supported {
+        return Err(BrpError { code: error_codes::INVALID_PARAMS, message: "Wireframe is unavailable on the active GPU".into(), data: None });
+    }
+    let mut quality = world.get_resource_mut::<RenderQuality>().ok_or_else(|| BrpError {
+        code: error_codes::INTERNAL_ERROR, message: "Render settings are unavailable".into(), data: None,
+    })?;
+    if let Some(request) = request.quality {
+        quality.preview = match request { ProfileRequest::Preset(profile) => Some(profile), ProfileRequest::Project(_) => None };
+    }
+    let (project, preview) = (quality.project, quality.preview);
+    let mut debug = world.resource_mut::<ViewportDebugView>();
+    if let Some(mode) = request.debug { *debug = mode; }
+    serialize_result(Reply { project, preview, debug: *debug, wireframe_supported })
 }
 
 fn sync_camera_mode_for_world_mode(world: &mut World, world_mode: WorldMode) {

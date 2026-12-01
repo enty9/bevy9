@@ -606,8 +606,7 @@ fn allocate_ephemeral_port() -> u16 {
         .port()
 }
 
-fn probe_brp_world_tree_http(port: u16) -> String {
-    let body = r#"{"jsonrpc":"2.0","id":0,"method":"engine.world.tree"}"#;
+fn probe_brp_http(port: u16, body: &str) -> String {
     let req = format!(
         "POST / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
@@ -636,6 +635,19 @@ fn probe_brp_world_tree_http(port: u16) -> String {
         .read_to_end(&mut raw)
         .expect("BRP HTTP response read should succeed");
     String::from_utf8(raw).expect("BRP HTTP response should be valid UTF-8")
+}
+
+fn request_brp(app: &mut bevy::app::App, port: u16, body: &'static str) -> String {
+    let handle = thread::spawn(move || probe_brp_http(port, body));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !handle.is_finished() {
+        assert!(Instant::now() < deadline, "timed out waiting for BRP reply to {body}");
+        app.update();
+        thread::sleep(Duration::from_millis(5));
+    }
+    let response = handle.join().expect("BRP client thread should not panic");
+    assert!(response.starts_with("HTTP/1.1 200") || response.starts_with("HTTP/1.0 200"), "expected HTTP 200 on {body}: {response}");
+    response
 }
 
 #[test]
@@ -720,27 +732,22 @@ fn editor_mode_boots_and_passes_brp_readiness_for_both_sandboxes() {
         app.update();
         app.update();
 
-        let probe_handle = thread::spawn(move || probe_brp_world_tree_http(brp_port));
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !probe_handle.is_finished() {
-            assert!(
-                Instant::now() < deadline,
-                "timed out waiting for Editor Host BRP readiness probe on {dir_name}"
-            );
-            app.update();
-            thread::sleep(Duration::from_millis(5));
-        }
-
-        let response = probe_handle
-            .join()
-            .expect("BRP probe client thread should not panic");
-        assert!(
-            response.starts_with("HTTP/1.1 200") || response.starts_with("HTTP/1.0 200"),
-            "Editor Host BRP readiness probe for {dir_name} must return HTTP 200, got:\n{response}"
-        );
+        let response = request_brp(&mut app, brp_port, r#"{"jsonrpc":"2.0","id":0,"method":"engine.world.tree"}"#);
         assert!(
             response.contains(scripted_guid),
             "BRP engine.world.tree response for {dir_name} must include scripted entity {scripted_guid}, got:\n{response}"
         );
+
+        let response = request_brp(&mut app, brp_port, r#"{"jsonrpc":"2.0","id":1,"method":"engine.render.settings","params":{"quality":"low"}}"#);
+        assert!(response.contains(r#""preview":"low""#), "{response}");
+        app.update();
+        assert_eq!(app.world().resource::<bevy::light::DirectionalLightShadowMap>().size, 1024);
+        let response = request_brp(&mut app, brp_port, r#"{"jsonrpc":"2.0","id":2,"method":"engine.render.settings","params":{"quality":"project"}}"#);
+        assert!(response.contains(r#""preview":null"#), "{response}");
+        let sample = r#"{"jsonrpc":"2.0","id":3,"method":"engine.profiler.sample"}"#;
+        request_brp(&mut app, brp_port, sample);
+        app.update();
+        let response = request_brp(&mut app, brp_port, sample);
+        assert!(response.contains(r#""main_cpu_ms":"#) && !response.contains(r#""main_cpu_ms":null"#) && response.contains(r#""render_cpu_ms":null"#), "{response}");
     }
 }

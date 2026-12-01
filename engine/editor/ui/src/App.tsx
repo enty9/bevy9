@@ -66,6 +66,7 @@ import { TilemapEditor } from "./components/TilemapEditor";
 import { rememberProject } from "./lib/recentProjects";
 import { ViewportPanel } from "./components/ViewportPanel";
 import { ModelWorkspace } from "./components/ModelWorkspace";
+import { ProfilerPanel } from "./components/ProfilerPanel";
 import { useModelTabs, type ModelTab } from "./lib/modelTabs";
 import { invoke } from "@tauri-apps/api/core";
 
@@ -1558,6 +1559,7 @@ export function App() {
           >
             <ViewportPanel
               sceneName={sceneName}
+              brpClient={brpClient}
               viewportMode={viewportState.viewport_mode}
               cameraMode={viewportState.camera_mode}
               width={viewportState.width}
@@ -1584,6 +1586,7 @@ export function App() {
           </ModelWorkspace>
         }
         activeBottomTab={activeBottomTab}
+        bottomProfiler={<ProfilerPanel key={hostStatus.pid ?? "offline"} client={brpClient} />}
         onChangeBottomTab={setActiveBottomTab}
         consoleBadgeCount={consoleAlertCount}
         bottomContentBrowser={

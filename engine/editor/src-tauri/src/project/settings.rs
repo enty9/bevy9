@@ -170,7 +170,7 @@ mod tests {
         let mut edited = original.clone();
         edited.project.default_mode = "hybrid".into();
         edited.project.input_mapping = Some("play.input.ron".into());
-        edited.defaults.render.profile = engine_project_settings::RenderProfile::Quality;
+        edited.defaults.render.profile = engine_project_settings::RenderProfile::High;
         edited.defaults.physics.memberships = 8;
         edited.defaults.audio.music.gain = 0.25;
         save(root, original.clone(), edited.clone()).unwrap();
