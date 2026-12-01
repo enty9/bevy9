@@ -23,11 +23,14 @@ bevy_ecs = { workspace = true }
 bevy_gltf = { workspace = true }
 bevy_image = { workspace = true }
 bevy_light = { workspace = true }
+bevy_material = { path = "../../../crates/bevy_material" }
 bevy_math = { workspace = true }
 bevy_mesh = { workspace = true }
 bevy_pbr = { workspace = true }
 bevy_picking = { workspace = true }
 bevy_reflect = { workspace = true }
+bevy_render = { workspace = true }
+bevy_shader = { path = "../../../crates/bevy_shader" }
 bevy_shape = { workspace = true }
 bevy_sprite = { workspace = true }
 bevy_sprite_render = { workspace = true }
@@ -40,4 +43,9 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+bevy_core_pipeline = { path = "../../../crates/bevy_core_pipeline" }
+bevy_diagnostic = { workspace = true }
+bevy_input = { workspace = true }
+bevy_log = { workspace = true }
+bevy_window = { workspace = true }
 engine_scripting = { workspace = true }

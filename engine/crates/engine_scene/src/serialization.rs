@@ -573,6 +573,12 @@ pub fn write_reflected_component_json(
                 SceneError::Reflection(format!("Failed to deserialize `{type_path}`: {err}"))
             })?;
 
+    if let Some(graph) = reflected.try_downcast_ref::<crate::material_graph::MaterialGraph>() {
+        graph
+            .compile()
+            .map_err(|err| SceneError::Reflection(err.to_string()))?;
+    }
+
     let mut entity_mut = world.entity_mut(entity);
     reflect_component.insert(&mut entity_mut, reflected.as_partial_reflect(), &registry_guard);
     Ok(())

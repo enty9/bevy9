@@ -2,6 +2,7 @@
 
 pub mod components;
 pub mod hydration;
+pub mod material_graph;
 pub mod pie;
 pub mod prefab;
 pub mod presets;
@@ -70,6 +71,7 @@ pub struct EngineScenePlugin;
 
 impl Plugin for EngineScenePlugin {
     fn build(&self, app: &mut App) {
+        material_graph::install(app);
         if !app.world().contains_resource::<AppTypeRegistry>() {
             app.init_resource::<AppTypeRegistry>();
         }

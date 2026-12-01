@@ -60,7 +60,7 @@ pub(crate) fn hydrate_3d_meshes_and_materials(
 ) {
     if let Some(meshes) = meshes.as_deref_mut() {
         for (entity, primitive) in &mesh_3d_query {
-            let mesh = match *primitive {
+            let mut mesh = match *primitive {
                 MeshPrimitive3d::Cube { size } => Mesh::from(Cuboid::from_size(size)),
                 MeshPrimitive3d::Sphere { radius } => Mesh::from(Sphere::new(radius.max(0.001))),
                 MeshPrimitive3d::Plane { size } => {
@@ -70,6 +70,10 @@ pub(crate) fn hydrate_3d_meshes_and_materials(
                     Mesh::from(Cylinder::new(radius.max(0.001), height.max(0.001)))
                 }
             };
+            // Graph materials can supply a tangent-space normal even when the basic material does not.
+            if !mesh.contains_attribute(Mesh::ATTRIBUTE_TANGENT) {
+                let _ = mesh.generate_tangents();
+            }
             commands.entity(entity).insert(Mesh3d(meshes.add(mesh)));
         }
     }
@@ -326,6 +330,7 @@ pub(crate) fn hydrate_tilemaps(
 pub(crate) fn flush_asset_rehydration_signals(
     mut registry: Option<ResMut<AssetRegistry>>,
     mut mat_q: Query<&mut StandardMaterialDesc>,
+    mut graph_q: Query<&mut crate::material_graph::MaterialGraph>,
     mut sprite_q: Query<&mut SpriteDesc>,
     mut gltf_q: Query<&mut SceneGltfModel>,
     mut tilemap_q: Query<&mut SceneTilemap>,
@@ -361,6 +366,15 @@ pub(crate) fn flush_asset_rehydration_signals(
             .is_some_and(|uuid| affected.contains(&uuid))
         {
             bevy_ecs::change_detection::DetectChangesMut::set_changed(&mut mat);
+        }
+    }
+    for mut graph in &mut graph_q {
+        if graph
+            .nodes
+            .iter()
+            .any(|node| node.texture.is_some_and(|uuid| affected.contains(&uuid)))
+        {
+            bevy_ecs::change_detection::DetectChangesMut::set_changed(&mut graph);
         }
     }
     for mut sprite in &mut sprite_q {
