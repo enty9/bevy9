@@ -5,6 +5,7 @@ pub mod ipc;
 pub mod pie;
 pub mod rpc;
 pub mod viewport;
+pub mod vscript;
 
 /// Current wire protocol version shared by `engine_editor_bridge` and the Tauri/React editor.
 pub const PROTOCOL_VERSION: u32 = 1;
@@ -50,6 +51,14 @@ pub mod prelude {
             decode_viewport_frame, encode_viewport_frame, GizmoMode, GizmoSnapConfig, GizmoSpace,
             InputModifiers, PixelFormat, PointerButtonCode, ProtocolError, ViewportCameraMode,
             ViewportFrameHeader, ViewportInputEvent, ViewportMode, FRAME_HEADER_BYTES, FRAME_MAGIC,
+        },
+        vscript::{
+            VisualDiagnostic, VisualDiagnosticSeverity, VisualEdge, VisualLiteral, VisualNode,
+            VisualNodeKind, VisualScriptGraph, VisualVarType, VisualVariable,
+            VscriptCompileParams, VscriptCompileResult, VscriptDiagnosticsParams,
+            VscriptDiagnosticsResult, VscriptLoadParams, VscriptLoadResult, VscriptSaveParams,
+            VscriptSaveResult, METHOD_VSCRIPT_COMPILE, METHOD_VSCRIPT_DIAGNOSTICS,
+            METHOD_VSCRIPT_LOAD, METHOD_VSCRIPT_SAVE, VISUAL_SCRIPT_GRAPH_VERSION,
         },
         PROTOCOL_VERSION,
     };
@@ -416,5 +425,291 @@ mod tests {
         assert_eq!(METHOD_PIE_STEP, "engine.pie.step");
         assert_eq!(METHOD_PIE_STOP, "engine.pie.stop");
         assert_eq!(METHOD_PIE_STATE, "engine.pie.state");
+    }
+
+    #[test]
+    fn vscript_protocol_tags_and_payloads_roundtrip() {
+        use std::collections::BTreeMap;
+
+        assert_eq!(METHOD_VSCRIPT_LOAD, "engine.vscript.load");
+        assert_eq!(METHOD_VSCRIPT_COMPILE, "engine.vscript.compile");
+        assert_eq!(METHOD_VSCRIPT_SAVE, "engine.vscript.save");
+        assert_eq!(METHOD_VSCRIPT_DIAGNOSTICS, "engine.vscript.diagnostics");
+
+        let tagged_cases: Vec<(&str, VisualNodeKind)> = vec![
+            ("on_start", VisualNodeKind::OnStart),
+            ("on_update", VisualNodeKind::OnUpdate),
+            ("on_fixed_update", VisualNodeKind::OnFixedUpdate),
+            ("on_collision", VisualNodeKind::OnCollision),
+            ("on_trigger_enter", VisualNodeKind::OnTriggerEnter),
+            ("on_trigger_exit", VisualNodeKind::OnTriggerExit),
+            ("on_animation_event", VisualNodeKind::OnAnimationEvent),
+            ("branch", VisualNodeKind::Branch),
+            ("for_range", VisualNodeKind::ForRange { start: 0, end: 5 }),
+            ("while", VisualNodeKind::While),
+            ("sequence", VisualNodeKind::Sequence),
+            ("get_var", VisualNodeKind::GetVar { name: "x".into() }),
+            (
+                "set_var",
+                VisualNodeKind::SetVar {
+                    name: "x".into(),
+                    value: VisualLiteral::Int(1),
+                },
+            ),
+            (
+                "get_prop",
+                VisualNodeKind::GetProp {
+                    name: "speed".into(),
+                    default_value: VisualLiteral::Float(2.5),
+                },
+            ),
+            (
+                "literal",
+                VisualNodeKind::Literal {
+                    value: VisualLiteral::String("hi".into()),
+                },
+            ),
+            (
+                "binary_op",
+                VisualNodeKind::BinaryOp {
+                    op: "add".into(),
+                    a: VisualLiteral::Float(1.0),
+                    b: VisualLiteral::Float(2.0),
+                },
+            ),
+            ("not", VisualNodeKind::Not { value: true }),
+            ("make_vec2", VisualNodeKind::MakeVec2 { x: 1.0, y: 2.0 }),
+            (
+                "make_vec3",
+                VisualNodeKind::MakeVec3 {
+                    x: 1.0,
+                    y: 2.0,
+                    z: 3.0,
+                },
+            ),
+            ("break_vec3", VisualNodeKind::BreakVec3),
+            (
+                "translate",
+                VisualNodeKind::Translate {
+                    x: 1.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+            ),
+            (
+                "set_position",
+                VisualNodeKind::SetPosition {
+                    x: 0.0,
+                    y: 1.0,
+                    z: 0.0,
+                },
+            ),
+            ("rotate_y", VisualNodeKind::RotateY { radians: 0.5 }),
+            (
+                "get_field",
+                VisualNodeKind::GetField {
+                    component: "Transform".into(),
+                    field: "translation.y".into(),
+                },
+            ),
+            (
+                "set_field",
+                VisualNodeKind::SetField {
+                    component: "Transform".into(),
+                    field: "translation.y".into(),
+                    value: VisualLiteral::Float(3.0),
+                },
+            ),
+            (
+                "input_pressed",
+                VisualNodeKind::InputPressed {
+                    action: "jump".into(),
+                },
+            ),
+            (
+                "input_just_pressed",
+                VisualNodeKind::InputJustPressed {
+                    action: "jump".into(),
+                },
+            ),
+            (
+                "input_axis_1d",
+                VisualNodeKind::InputAxis1D {
+                    action: "move_x".into(),
+                },
+            ),
+            (
+                "input_axis_2d",
+                VisualNodeKind::InputAxis2D {
+                    action: "move".into(),
+                },
+            ),
+            (
+                "apply_impulse_2d",
+                VisualNodeKind::ApplyImpulse2D { x: 1.0, y: 2.0 },
+            ),
+            (
+                "apply_impulse_3d",
+                VisualNodeKind::ApplyImpulse3D {
+                    x: 1.0,
+                    y: 2.0,
+                    z: 3.0,
+                },
+            ),
+            (
+                "move_character_2d",
+                VisualNodeKind::MoveCharacter2D { x: 1.0, y: 0.0 },
+            ),
+            (
+                "move_character_3d",
+                VisualNodeKind::MoveCharacter3D {
+                    x: 1.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+            ),
+            (
+                "raycast_3d",
+                VisualNodeKind::Raycast3D {
+                    ox: 0.0,
+                    oy: 1.0,
+                    oz: 0.0,
+                    dx: 0.0,
+                    dy: -1.0,
+                    dz: 0.0,
+                    max_distance: 10.0,
+                },
+            ),
+            (
+                "play_audio",
+                VisualNodeKind::PlayAudio {
+                    clip: "audio/hit.wav".into(),
+                },
+            ),
+            ("play_emitter", VisualNodeKind::PlayEmitter),
+            (
+                "play_sprite_animation",
+                VisualNodeKind::PlaySpriteAnimation {
+                    state: "run".into(),
+                },
+            ),
+            (
+                "play_model_animation",
+                VisualNodeKind::PlayModelAnimation {
+                    state: "Walk".into(),
+                },
+            ),
+            (
+                "emit_event",
+                VisualNodeKind::EmitEvent {
+                    name: "scored".into(),
+                    payload: "10".into(),
+                },
+            ),
+            (
+                "spawn_prefab",
+                VisualNodeKind::SpawnPrefab {
+                    path: "prefabs/coin.prefab.ron".into(),
+                    x: 0.0,
+                    y: 1.0,
+                    z: 0.0,
+                },
+            ),
+            ("despawn_self", VisualNodeKind::DespawnSelf),
+            (
+                "log",
+                VisualNodeKind::Log {
+                    message: "hello".into(),
+                },
+            ),
+        ];
+
+        for (expected_tag, kind) in tagged_cases {
+            let val = serde_json::to_value(&kind).expect("serialize VisualNodeKind");
+            assert_eq!(
+                val.get("type").and_then(|v| v.as_str()),
+                Some(expected_tag),
+                "unexpected wire tag for {kind:?}"
+            );
+            let roundtrip: VisualNodeKind =
+                serde_json::from_value(val).expect("deserialize VisualNodeKind");
+            assert_eq!(roundtrip, kind);
+        }
+
+        let graph = VisualScriptGraph {
+            version: VISUAL_SCRIPT_GRAPH_VERSION,
+            variables: vec![VisualVariable {
+                name: "speed".into(),
+                var_type: VisualVarType::Float,
+                initial: VisualLiteral::Float(3.5),
+            }],
+            nodes: vec![VisualNode {
+                id: "n_start".into(),
+                x: 40.0,
+                y: 80.0,
+                kind: VisualNodeKind::OnStart,
+            }],
+            edges: vec![VisualEdge {
+                id: "e1".into(),
+                from_node: "n_start".into(),
+                from_pin: "exec".into(),
+                to_node: "n_log".into(),
+                to_pin: "exec".into(),
+            }],
+        };
+        let mut line_to_node = BTreeMap::new();
+        line_to_node.insert(4, "n_start".to_owned());
+        let diag = VisualDiagnostic {
+            node_id: Some("n_start".into()),
+            line: Some(4),
+            column: Some(1),
+            severity: VisualDiagnosticSeverity::Error,
+            message: "test".into(),
+            entity_name: Some("Hero".into()),
+            script_path: Some("scripts/demo.rhai".into()),
+        };
+
+        let load_res = VscriptLoadResult {
+            asset_uuid: Some(AssetUuid::new()),
+            script_path: "scripts/demo.rhai".into(),
+            has_graph: true,
+            graph: graph.clone(),
+            rhai_source: "fn on_start() {}".into(),
+            line_to_node: line_to_node.clone(),
+            diagnostics: vec![diag.clone()],
+        };
+        let load_back: VscriptLoadResult =
+            serde_json::from_str(&serde_json::to_string(&load_res).unwrap()).unwrap();
+        assert_eq!(load_back, load_res);
+
+        let compile_res = VscriptCompileResult {
+            ok: false,
+            rhai_source: String::new(),
+            line_to_node: line_to_node.clone(),
+            diagnostics: vec![diag.clone()],
+        };
+        let compile_back: VscriptCompileResult =
+            serde_json::from_str(&serde_json::to_string(&compile_res).unwrap()).unwrap();
+        assert_eq!(compile_back, compile_res);
+
+        let save_res = VscriptSaveResult {
+            saved: true,
+            asset_uuid: load_res.asset_uuid,
+            script_path: "scripts/demo.rhai".into(),
+            graph_path: "scripts/demo.vscript.ron".into(),
+            rhai_source: "fn on_start() {}".into(),
+            line_to_node,
+            diagnostics: vec![],
+        };
+        let save_back: VscriptSaveResult =
+            serde_json::from_str(&serde_json::to_string(&save_res).unwrap()).unwrap();
+        assert_eq!(save_back, save_res);
+
+        let diag_res = VscriptDiagnosticsResult {
+            diagnostics: vec![diag],
+        };
+        let diag_back: VscriptDiagnosticsResult =
+            serde_json::from_str(&serde_json::to_string(&diag_res).unwrap()).unwrap();
+        assert_eq!(diag_back, diag_res);
     }
 }

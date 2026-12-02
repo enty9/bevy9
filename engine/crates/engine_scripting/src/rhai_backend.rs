@@ -1,15 +1,19 @@
 //! Rhai [`ScriptBackend`] implementation with strict sandboxing, AST caching, and per-entity scopes.
 
-use std::{collections::HashMap, sync::Arc, time::SystemTime};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+    time::SystemTime,
+};
 
 use bevy_ecs::entity::Entity;
 use rhai::{CallFnOptions, Dynamic, Engine, Map, Scope, AST};
 
 use crate::{
     api::{
-        contact_info_to_dynamic, register_script_api, ScriptAudioHandle, ScriptCallContext,
-        ScriptEntityHandle, ScriptEventsHandle, ScriptInputHandle, ScriptPhysicsHandle,
-        ScriptTransformHandle, ScriptWorldHandle,
+        contact_info_to_dynamic, register_script_api, ScriptAnimationHandle, ScriptAudioHandle,
+        ScriptCallContext, ScriptEntityHandle, ScriptEventsHandle, ScriptInputHandle,
+        ScriptPhysicsHandle, ScriptTransformHandle, ScriptWorldHandle,
     },
     backend::{
         ScriptBackend, ScriptCompiledInfo, ScriptError, ScriptHook, ScriptHookArgs, ScriptHookSet,
@@ -18,6 +22,7 @@ use crate::{
     component::ScriptProperties,
     diagnostics::{eval_error_details, parse_error_details},
     reflect_bridge::{properties_to_rhai_map, sync_rhai_map_into_properties},
+    visual_graph::parse_node_map_from_rhai,
 };
 
 struct CompiledRhaiScript {
@@ -28,6 +33,7 @@ struct CompiledRhaiScript {
     revision: u64,
     hooks: ScriptHookSet,
     hook_lines: HashMap<ScriptHook, u32>,
+    line_to_node: BTreeMap<usize, String>,
     on_update_takes_dt: bool,
     on_fixed_update_takes_dt: bool,
 }
@@ -127,6 +133,7 @@ impl RhaiBackend {
         scope.push("input", ScriptInputHandle(inner.clone()));
         scope.push("physics", ScriptPhysicsHandle(inner.clone()));
         scope.push("audio", ScriptAudioHandle(inner.clone()));
+        scope.push("animation", ScriptAnimationHandle(inner.clone()));
         scope.push("world", ScriptWorldHandle(inner.clone()));
         scope.push("events", ScriptEventsHandle(inner.clone()));
         scope.push("props", Dynamic::from_map(properties_to_rhai_map(properties)));
@@ -236,12 +243,15 @@ impl ScriptBackend for RhaiBackend {
             return Ok(existing.to_info(key));
         }
 
+        let line_to_node = parse_node_map_from_rhai(source_code);
         let mut ast = self.engine.compile(source_code).map_err(|parse_err| {
             let (line, column, message) = parse_error_details(&parse_err);
+            let node_id = line.and_then(|l| line_to_node.get(&(l as usize)).cloned());
             ScriptError::Compile {
                 file: source_label.to_owned(),
                 line,
                 column,
+                node_id,
                 message,
             }
         })?;
@@ -260,12 +270,31 @@ impl ScriptBackend for RhaiBackend {
             revision,
             hooks,
             hook_lines,
+            line_to_node,
             on_update_takes_dt,
             on_fixed_update_takes_dt,
         };
         let info = entry.to_info(key);
         self.cache.insert(key.clone(), entry);
         Ok(info)
+    }
+
+    fn check_syntax(&self, source_label: &str, source_code: &str) -> Result<(), ScriptError> {
+        let line_to_node = parse_node_map_from_rhai(source_code);
+        self.engine
+            .compile(source_code)
+            .map(|_| ())
+            .map_err(|parse_err| {
+                let (line, column, message) = parse_error_details(&parse_err);
+                let node_id = line.and_then(|l| line_to_node.get(&(l as usize)).cloned());
+                ScriptError::Compile {
+                    file: source_label.to_owned(),
+                    line,
+                    column,
+                    node_id,
+                    message,
+                }
+            })
     }
 
     fn compiled_info(&self, key: &ScriptSourceKey) -> Option<ScriptCompiledInfo> {
@@ -325,6 +354,7 @@ impl ScriptBackend for RhaiBackend {
         let ast_revision = compiled.revision;
         let hooks = compiled.hooks;
         let fallback_line = compiled.hook_lines.get(&hook).copied();
+        let line_to_node = compiled.line_to_node.clone();
         let on_update_takes_dt = compiled.on_update_takes_dt;
         let on_fixed_update_takes_dt = compiled.on_fixed_update_takes_dt;
 
@@ -343,10 +373,12 @@ impl ScriptBackend for RhaiBackend {
             // Evaluate top-level script statements once so per-entity state variables initialize.
             if let Err(err) = self.engine.run_ast_with_scope(&mut scope, &ast) {
                 let (line, column, message, sandbox_limit) = eval_error_details(&err);
+                let node_id = line.and_then(|l| line_to_node.get(&(l as usize)).cloned());
                 return Err(ScriptError::Runtime {
                     file: source_label,
                     line,
                     column,
+                    node_id,
                     message,
                     sandbox_limit,
                 });
@@ -468,10 +500,13 @@ impl ScriptBackend for RhaiBackend {
 
         if let Err(err) = call_result {
             let (line, column, message, sandbox_limit) = eval_error_details(&err);
+            let effective_line = line.or(fallback_line);
+            let node_id = effective_line.and_then(|l| line_to_node.get(&(l as usize)).cloned());
             return Err(ScriptError::Runtime {
                 file: source_label,
-                line: line.or(fallback_line),
+                line: effective_line,
                 column,
+                node_id,
                 message,
                 sandbox_limit,
             });

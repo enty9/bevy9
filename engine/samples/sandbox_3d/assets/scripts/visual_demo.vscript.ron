@@ -1,0 +1,376 @@
+(
+    version: 1,
+    variables: [
+        (
+            name: "elapsed",
+            var_type: float,
+            initial: (
+                type: float,
+                value: 0.0,
+            ),
+        ),
+        (
+            name: "pulse_count",
+            var_type: int,
+            initial: (
+                type: int,
+                value: 0,
+            ),
+        ),
+    ],
+    nodes: [
+        (
+            id: "ev_start",
+            x: 40.0,
+            y: 60.0,
+            kind: (
+                type: "on_start",
+            ),
+        ),
+        (
+            id: "log_start",
+            x: 320.0,
+            y: 60.0,
+            kind: (
+                type: "log",
+                message: "Visual demo script ready",
+            ),
+        ),
+        (
+            id: "emit_start",
+            x: 620.0,
+            y: 60.0,
+            kind: (
+                type: "emit_event",
+                name: "visual_demo_started",
+                payload: "ready",
+            ),
+        ),
+        (
+            id: "ev_update",
+            x: 40.0,
+            y: 240.0,
+            kind: (
+                type: "on_update",
+            ),
+        ),
+        (
+            id: "prop_speed",
+            x: 40.0,
+            y: 380.0,
+            kind: (
+                type: "get_prop",
+                name: "spin_speed",
+                default_value: (
+                    type: float,
+                    value: 1.5,
+                ),
+            ),
+        ),
+        (
+            id: "mul_spin",
+            x: 320.0,
+            y: 340.0,
+            kind: (
+                type: "binary_op",
+                op: "mul",
+                a: (
+                    type: float,
+                    value: 0.0,
+                ),
+                b: (
+                    type: float,
+                    value: 0.0,
+                ),
+            ),
+        ),
+        (
+            id: "rot_spin",
+            x: 600.0,
+            y: 240.0,
+            kind: (
+                type: "rotate_y",
+                radians: 0.0,
+            ),
+        ),
+        (
+            id: "get_elapsed",
+            x: 320.0,
+            y: 490.0,
+            kind: (
+                type: "get_var",
+                name: "elapsed",
+            ),
+        ),
+        (
+            id: "add_elapsed",
+            x: 580.0,
+            y: 470.0,
+            kind: (
+                type: "binary_op",
+                op: "add",
+                a: (
+                    type: float,
+                    value: 0.0,
+                ),
+                b: (
+                    type: float,
+                    value: 0.0,
+                ),
+            ),
+        ),
+        (
+            id: "set_elapsed",
+            x: 860.0,
+            y: 240.0,
+            kind: (
+                type: "set_var",
+                name: "elapsed",
+                value: (
+                    type: float,
+                    value: 0.0,
+                ),
+            ),
+        ),
+        (
+            id: "get_elapsed_check",
+            x: 860.0,
+            y: 420.0,
+            kind: (
+                type: "get_var",
+                name: "elapsed",
+            ),
+        ),
+        (
+            id: "cmp_pulse",
+            x: 1120.0,
+            y: 400.0,
+            kind: (
+                type: "binary_op",
+                op: "ge",
+                a: (
+                    type: float,
+                    value: 0.0,
+                ),
+                b: (
+                    type: float,
+                    value: 1.0,
+                ),
+            ),
+        ),
+        (
+            id: "branch_pulse",
+            x: 1140.0,
+            y: 240.0,
+            kind: (
+                type: "branch",
+            ),
+        ),
+        (
+            id: "reset_elapsed",
+            x: 1420.0,
+            y: 220.0,
+            kind: (
+                type: "set_var",
+                name: "elapsed",
+                value: (
+                    type: float,
+                    value: 0.0,
+                ),
+            ),
+        ),
+        (
+            id: "get_pulses",
+            x: 1420.0,
+            y: 380.0,
+            kind: (
+                type: "get_var",
+                name: "pulse_count",
+            ),
+        ),
+        (
+            id: "inc_pulses",
+            x: 1680.0,
+            y: 360.0,
+            kind: (
+                type: "binary_op",
+                op: "add",
+                a: (
+                    type: int,
+                    value: 0,
+                ),
+                b: (
+                    type: int,
+                    value: 1,
+                ),
+            ),
+        ),
+        (
+            id: "set_pulses",
+            x: 1700.0,
+            y: 220.0,
+            kind: (
+                type: "set_var",
+                name: "pulse_count",
+                value: (
+                    type: int,
+                    value: 0,
+                ),
+            ),
+        ),
+        (
+            id: "get_pulses_out",
+            x: 1980.0,
+            y: 380.0,
+            kind: (
+                type: "get_var",
+                name: "pulse_count",
+            ),
+        ),
+        (
+            id: "emit_pulse",
+            x: 1980.0,
+            y: 220.0,
+            kind: (
+                type: "emit_event",
+                name: "visual_demo_pulse",
+                payload: "tick",
+            ),
+        ),
+    ],
+    edges: [
+        (
+            id: "e1",
+            from_node: "ev_start",
+            from_pin: "exec",
+            to_node: "log_start",
+            to_pin: "exec",
+        ),
+        (
+            id: "e2",
+            from_node: "log_start",
+            from_pin: "exec",
+            to_node: "emit_start",
+            to_pin: "exec",
+        ),
+        (
+            id: "e3",
+            from_node: "ev_update",
+            from_pin: "exec",
+            to_node: "rot_spin",
+            to_pin: "exec",
+        ),
+        (
+            id: "e4",
+            from_node: "ev_update",
+            from_pin: "dt",
+            to_node: "mul_spin",
+            to_pin: "a",
+        ),
+        (
+            id: "e5",
+            from_node: "prop_speed",
+            from_pin: "value",
+            to_node: "mul_spin",
+            to_pin: "b",
+        ),
+        (
+            id: "e6",
+            from_node: "mul_spin",
+            from_pin: "value",
+            to_node: "rot_spin",
+            to_pin: "radians",
+        ),
+        (
+            id: "e7",
+            from_node: "rot_spin",
+            from_pin: "exec",
+            to_node: "set_elapsed",
+            to_pin: "exec",
+        ),
+        (
+            id: "e8",
+            from_node: "get_elapsed",
+            from_pin: "value",
+            to_node: "add_elapsed",
+            to_pin: "a",
+        ),
+        (
+            id: "e9",
+            from_node: "ev_update",
+            from_pin: "dt",
+            to_node: "add_elapsed",
+            to_pin: "b",
+        ),
+        (
+            id: "e10",
+            from_node: "add_elapsed",
+            from_pin: "value",
+            to_node: "set_elapsed",
+            to_pin: "value",
+        ),
+        (
+            id: "e11",
+            from_node: "set_elapsed",
+            from_pin: "exec",
+            to_node: "branch_pulse",
+            to_pin: "exec",
+        ),
+        (
+            id: "e12",
+            from_node: "get_elapsed_check",
+            from_pin: "value",
+            to_node: "cmp_pulse",
+            to_pin: "a",
+        ),
+        (
+            id: "e13",
+            from_node: "cmp_pulse",
+            from_pin: "value",
+            to_node: "branch_pulse",
+            to_pin: "condition",
+        ),
+        (
+            id: "e14",
+            from_node: "branch_pulse",
+            from_pin: "then",
+            to_node: "reset_elapsed",
+            to_pin: "exec",
+        ),
+        (
+            id: "e15",
+            from_node: "reset_elapsed",
+            from_pin: "exec",
+            to_node: "set_pulses",
+            to_pin: "exec",
+        ),
+        (
+            id: "e16",
+            from_node: "get_pulses",
+            from_pin: "value",
+            to_node: "inc_pulses",
+            to_pin: "a",
+        ),
+        (
+            id: "e17",
+            from_node: "inc_pulses",
+            from_pin: "value",
+            to_node: "set_pulses",
+            to_pin: "value",
+        ),
+        (
+            id: "e18",
+            from_node: "set_pulses",
+            from_pin: "exec",
+            to_node: "emit_pulse",
+            to_pin: "exec",
+        ),
+        (
+            id: "e19",
+            from_node: "get_pulses_out",
+            from_pin: "value",
+            to_node: "emit_pulse",
+            to_pin: "payload",
+        ),
+    ],
+)

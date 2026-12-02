@@ -10,11 +10,11 @@ use std::{
 use bevy_ecs::{entity::Entity, event::Event, name::Name, resource::Resource, world::World};
 use crossbeam_channel::{unbounded, Receiver};
 use engine_assets::AssetRegistry;
-use engine_core::EntityGuid;
+use engine_core::{AssetUuid, EntityGuid};
 use notify::{Event as NotifyEvent, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
 use crate::{
-    backend::{ScriptBackend, ScriptError, ScriptSourceKey},
+    backend::{ScriptBackend, ScriptCompiledInfo, ScriptError, ScriptSourceKey},
     component::ScriptComponent,
     diagnostics::{
         DiagnosticEntityContext, ScriptDiagnosticEvent, ScriptDiagnosticSeverity,
@@ -384,14 +384,15 @@ pub(crate) fn ensure_script_compiled(
             true
         }
         Err(err) => {
-            let (line, column, message) = match err {
+            let (line, column, node_id, message) = match err {
                 ScriptError::Compile {
                     line,
                     column,
+                    node_id,
                     message,
                     ..
-                } => (line, column, message),
-                other => (None, None, other.to_string()),
+                } => (line, column, node_id, message),
+                other => (None, None, None, other.to_string()),
             };
 
             let already_reported = world
@@ -414,12 +415,13 @@ pub(crate) fn ensure_script_compiled(
             );
 
             if !already_reported {
-                let diag = world.resource_mut::<ScriptDiagnostics>().record(
+                let diag = world.resource_mut::<ScriptDiagnostics>().record_with_node(
                     ScriptDiagnosticSeverity::Error,
                     ScriptDiagnosticStage::Compile,
                     resolved.source_label.clone(),
                     line,
                     column,
+                    node_id,
                     entity_ctx,
                     None,
                     message,
@@ -580,14 +582,15 @@ pub fn reload_modified_scripts(world: &mut World) -> usize {
                 reloaded_count += 1;
             }
             Err(err) => {
-                let (line, column, message) = match err {
+                let (line, column, node_id, message) = match err {
                     ScriptError::Compile {
                         line,
                         column,
+                        node_id,
                         message,
                         ..
-                    } => (line, column, message),
-                    other => (None, None, other.to_string()),
+                    } => (line, column, node_id, message),
+                    other => (None, None, None, other.to_string()),
                 };
 
                 if let Some(mut tracker) = world.get_resource_mut::<ScriptFileTracker>()
@@ -599,12 +602,13 @@ pub fn reload_modified_scripts(world: &mut World) -> usize {
                 }
 
                 let entity_ctx = find_entity_context_for_script(world, runtime.backend.as_ref(), &tracked.key);
-                let diag = world.resource_mut::<ScriptDiagnostics>().record(
+                let diag = world.resource_mut::<ScriptDiagnostics>().record_with_node(
                     ScriptDiagnosticSeverity::Error,
                     ScriptDiagnosticStage::Reload,
                     tracked.source_label.clone(),
                     line,
                     column,
+                    node_id,
                     &entity_ctx,
                     None,
                     message,
@@ -644,6 +648,66 @@ fn find_entity_context_for_script(
         entity_name: world.get::<Name>(entity).map(|n| n.as_str().to_owned()),
         entity_guid: world.get::<EntityGuid>(entity).copied(),
     }
+}
+
+/// Immediately compiles and hot-reloads a disk-backed `.rhai` script under `uuid`,
+/// updating [`ScriptFileTracker`] and triggering [`ScriptReloadedEvent`].
+pub fn force_reload_script(
+    world: &mut World,
+    uuid: AssetUuid,
+    abs_path: &Path,
+    source_label: &str,
+    source_code: &str,
+) -> Result<ScriptCompiledInfo, ScriptError> {
+    let key = ScriptSourceKey::Asset(uuid);
+    let mtime = fs::metadata(abs_path).ok().and_then(|m| m.modified().ok());
+
+    let Some(mut runtime) = world.remove_resource::<ScriptRuntime>() else {
+        return Err(ScriptError::NotFound(source_label.to_owned()));
+    };
+    let compile_res = runtime
+        .backend
+        .compile_source(&key, source_label, source_code, mtime);
+    world.insert_resource(runtime);
+
+    let info = compile_res?;
+
+    if let Some(parent) = abs_path.parent()
+        && let Some(mut watcher) = world.get_resource_mut::<ScriptHotReloadWatcher>()
+    {
+        watcher.watch_dir(parent);
+    }
+
+    if let Some(mut tracker) = world.get_resource_mut::<ScriptFileTracker>() {
+        tracker.files.insert(
+            key.clone(),
+            TrackedScriptFile {
+                key: key.clone(),
+                abs_path: abs_path.to_path_buf(),
+                source_label: source_label.to_owned(),
+                last_mtime: mtime,
+                last_hash: Some(info.content_hash.clone()),
+                last_failed_hash: None,
+                has_compile_error: false,
+            },
+        );
+        tracker.reload_count = tracker.reload_count.saturating_add(1);
+    }
+
+    tracing::info!(
+        target: "engine_scripting",
+        file = %source_label,
+        revision = info.revision,
+        "Hot-reloaded script"
+    );
+    world.trigger(ScriptReloadedEvent {
+        key,
+        file: source_label.to_owned(),
+        revision: info.revision,
+        content_hash: info.content_hash.clone(),
+    });
+
+    Ok(info)
 }
 
 /// Exclusive Bevy system polling modified `.rhai` scripts for hot-reload.

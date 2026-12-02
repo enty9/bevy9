@@ -10,6 +10,7 @@ pub mod ipc_server;
 pub mod picking;
 pub mod pie;
 pub mod selection;
+mod vscript;
 
 /// Commonly used editor bridge types and constants.
 pub mod prelude {
@@ -185,13 +186,18 @@ fn forward_script_diagnostic_to_ipc(
         .entity_label()
         .map(|label| format!(" [{label}]"))
         .unwrap_or_default();
+    let node_part = diag
+        .node_id
+        .as_deref()
+        .map(|id| format!(" [node:{id}]"))
+        .unwrap_or_default();
     let hook_part = diag
         .hook
         .as_deref()
         .map(|hook| format!(" ({hook})"))
         .unwrap_or_default();
     let message = format!(
-        "{}{entity_part}{hook_part}: {}",
+        "{}{entity_part}{node_part}{hook_part}: {}",
         diag.location(),
         diag.message
     );

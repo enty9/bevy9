@@ -46,6 +46,9 @@ pub struct ScriptDiagnostic {
     pub line: Option<u32>,
     /// 1-based column number inside `file`, if known.
     pub column: Option<u32>,
+    /// Visual script node identifier mapped from `// @node:<id>` comments, if applicable.
+    #[serde(default)]
+    pub node_id: Option<String>,
     /// ECS entity bits, when associated with a specific entity.
     pub entity_bits: Option<u64>,
     /// Entity `Name`, when associated with a named entity.
@@ -140,6 +143,26 @@ impl ScriptDiagnostics {
         hook: Option<String>,
         message: impl Into<String>,
     ) -> ScriptDiagnostic {
+        self.record_with_node(
+            severity, stage, file, line, column, None, entity_ctx, hook, message,
+        )
+    }
+
+    /// Records a diagnostic with an optional visual-script `node_id`, logs it through `tracing`,
+    /// and returns the finalized [`ScriptDiagnostic`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_with_node(
+        &mut self,
+        severity: ScriptDiagnosticSeverity,
+        stage: ScriptDiagnosticStage,
+        file: impl Into<String>,
+        line: Option<u32>,
+        column: Option<u32>,
+        node_id: Option<String>,
+        entity_ctx: &DiagnosticEntityContext,
+        hook: Option<String>,
+        message: impl Into<String>,
+    ) -> ScriptDiagnostic {
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
 
@@ -150,6 +173,7 @@ impl ScriptDiagnostics {
             file: file.into(),
             line,
             column,
+            node_id,
             entity_bits: entity_ctx.entity.map(Entity::to_bits),
             entity_name: entity_ctx.entity_name.clone(),
             entity_guid: entity_ctx.entity_guid,
@@ -208,6 +232,23 @@ impl ScriptDiagnostics {
     /// Clears all retained diagnostics.
     pub fn clear(&mut self) {
         self.entries.clear();
+    }
+
+    /// Removes all retained diagnostics matching normalized script path `file`.
+    pub fn clear_for_file(&mut self, file: &str) {
+        let needle = file.replace('\\', "/");
+        self.entries
+            .retain(|diag| diag.file.replace('\\', "/") != needle);
+    }
+
+    /// Returns all retained diagnostics matching normalized script path `file`.
+    #[must_use]
+    pub fn for_file(&self, file: &str) -> Vec<&ScriptDiagnostic> {
+        let needle = file.replace('\\', "/");
+        self.entries
+            .iter()
+            .filter(|diag| diag.file.replace('\\', "/") == needle)
+            .collect()
     }
 }
 

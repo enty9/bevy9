@@ -53,6 +53,21 @@ pub fn meta_path_for(asset_abs: &Path) -> PathBuf {
     PathBuf::from(os)
 }
 
+/// File suffix for visual script authoring graphs paired with compiled `.rhai` scripts.
+pub const VSCRIPT_GRAPH_SUFFIX: &str = ".vscript.ron";
+
+/// Computes the companion `.vscript.ron` path for a `.rhai` script file, if `asset_abs` ends with `.rhai`.
+#[must_use]
+pub fn vscript_graph_path_for(asset_abs: &Path) -> Option<PathBuf> {
+    let file_name = asset_abs.file_name()?.to_str()?;
+    let lower = file_name.to_ascii_lowercase();
+    if !lower.ends_with(".rhai") || file_name.len() <= ".rhai".len() {
+        return None;
+    }
+    let stem = &file_name[..file_name.len() - ".rhai".len()];
+    Some(asset_abs.with_file_name(format!("{stem}{VSCRIPT_GRAPH_SUFFIX}")))
+}
+
 /// Returns `true` for metadata files, placeholder files, hidden files, or cache directories.
 #[must_use]
 pub fn is_ignored_file(path: &Path) -> bool {
@@ -74,6 +89,7 @@ pub fn is_ignored_file(path: &Path) -> bool {
     let lower = file_name.to_ascii_lowercase();
     lower.ends_with(".b9meta")
         || lower.ends_with(".meta")
+        || lower.ends_with(VSCRIPT_GRAPH_SUFFIX)
         || lower == ".gitkeep"
         || lower == "thumbs.db"
 }

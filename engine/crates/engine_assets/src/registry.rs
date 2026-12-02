@@ -23,7 +23,8 @@ use crate::{
     error::AssetError,
     meta::{
         extract_uuid_references_from_text_asset, inspect_gltf_sub_assets, is_ignored_file,
-        load_or_create_meta, meta_path_for, save_meta_file, AssetMetaFile, CURRENT_META_VERSION,
+        load_or_create_meta, meta_path_for, save_meta_file, vscript_graph_path_for, AssetMetaFile,
+        CURRENT_META_VERSION,
     },
 };
 
@@ -732,6 +733,14 @@ impl AssetRegistry {
             move_file_with_fallback(&old_b9meta, &new_b9meta)?;
         }
 
+        if let (Some(old_vscript), Some(new_vscript)) = (
+            vscript_graph_path_for(&old_abs),
+            vscript_graph_path_for(&new_abs),
+        ) && old_vscript.exists()
+        {
+            move_file_with_fallback(&old_vscript, &new_vscript)?;
+        }
+
         // Remove stale Bevy processor `.meta` at the old location so AssetProcessor re-emits cleanly.
         let mut old_bevy_meta_os = old_abs.as_os_str().to_os_string();
         old_bevy_meta_os.push(".meta");
@@ -803,6 +812,11 @@ impl AssetRegistry {
         let b9meta = meta_path_for(&abs_path);
         if b9meta.exists() {
             let _ = fs::remove_file(&b9meta);
+        }
+        if let Some(vscript) = vscript_graph_path_for(&abs_path)
+            && vscript.exists()
+        {
+            let _ = fs::remove_file(&vscript);
         }
 
         self.shared.set_has_thumbnail(uuid, false);

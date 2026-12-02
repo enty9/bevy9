@@ -218,6 +218,8 @@ pub enum ScriptError {
         line: Option<u32>,
         /// 1-based column number, if available.
         column: Option<u32>,
+        /// Visual script node identifier mapped from `// @node:<id>` annotations, if available.
+        node_id: Option<String>,
         /// Compiler/parser error description.
         message: String,
     },
@@ -230,6 +232,8 @@ pub enum ScriptError {
         line: Option<u32>,
         /// 1-based column number, if available.
         column: Option<u32>,
+        /// Visual script node identifier mapped from `// @node:<id>` annotations, if available.
+        node_id: Option<String>,
         /// Runtime error description.
         message: String,
         /// `true` when execution was terminated by a sandbox guard (e.g. `max_operations`).
@@ -256,6 +260,11 @@ pub trait ScriptBackend: Send + Sync + 'static {
         source_code: &str,
         mtime: Option<SystemTime>,
     ) -> Result<ScriptCompiledInfo, ScriptError>;
+
+    /// Validates `source_code` syntax against the backend compiler without mutating the cache.
+    fn check_syntax(&self, _source_label: &str, _source_code: &str) -> Result<(), ScriptError> {
+        Ok(())
+    }
 
     /// Returns metadata for a previously compiled script, if cached.
     fn compiled_info(&self, key: &ScriptSourceKey) -> Option<ScriptCompiledInfo>;

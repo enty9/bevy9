@@ -16,6 +16,7 @@ pub mod diagnostics;
 pub mod hot_reload;
 pub mod reflect_bridge;
 pub mod rhai_backend;
+pub mod visual_graph;
 
 /// Commonly used scripting types, resources, components, and helpers.
 pub mod prelude {
@@ -31,10 +32,18 @@ pub mod prelude {
             ScriptDiagnosticStage, ScriptDiagnostics,
         },
         hot_reload::{
-            reload_modified_scripts, ScriptFileTracker, ScriptHotReloadConfig,
+            force_reload_script, reload_modified_scripts, ScriptFileTracker, ScriptHotReloadConfig,
             ScriptHotReloadWatcher, ScriptReloadedEvent,
         },
         rhai_backend::RhaiBackend,
+        visual_graph::{
+            compile_visual_graph, compile_visual_graph_with_backend,
+            compile_visual_graph_with_engine, deserialize_graph_ron, parse_node_map_from_rhai,
+            script_diagnostic_to_visual, serialize_graph_ron, validate_visual_graph,
+            CompiledVisualScript, VisualDiagnostic, VisualDiagnosticSeverity, VisualEdge,
+            VisualLiteral, VisualNode, VisualNodeKind, VisualScriptGraph, VisualVarType,
+            VisualVariable,
+        },
         EngineScriptingPlugin, ScriptExecutionOptions, ScriptRuntime,
         allow_in_scene_filter, register_components, reset_runtime_state,
         reset_runtime_state_with_diagnostics,
@@ -603,25 +612,42 @@ fn execute_single_hook(
         }
         Err(err) => {
             runtime.call_context.discard_commands();
-            let (file, line, column, stage, message) = match err {
+            let (file, line, column, node_id, stage, message) = match err {
                 ScriptError::Compile {
                     file,
                     line,
                     column,
+                    node_id,
                     message,
-                } => (file, line, column, ScriptDiagnosticStage::Compile, message),
+                } => (
+                    file,
+                    line,
+                    column,
+                    node_id,
+                    ScriptDiagnosticStage::Compile,
+                    message,
+                ),
                 ScriptError::Runtime {
                     file,
                     line,
                     column,
+                    node_id,
                     message,
                     ..
-                } => (file, line, column, ScriptDiagnosticStage::Runtime, message),
+                } => (
+                    file,
+                    line,
+                    column,
+                    node_id,
+                    ScriptDiagnosticStage::Runtime,
+                    message,
+                ),
                 ScriptError::Io { path, message } => {
-                    (path, None, None, ScriptDiagnosticStage::Load, message)
+                    (path, None, None, None, ScriptDiagnosticStage::Load, message)
                 }
                 ScriptError::NotFound(missing) => (
                     source_label.to_owned(),
+                    None,
                     None,
                     None,
                     ScriptDiagnosticStage::Load,
@@ -629,12 +655,13 @@ fn execute_single_hook(
                 ),
             };
 
-            let diag = world.resource_mut::<ScriptDiagnostics>().record(
+            let diag = world.resource_mut::<ScriptDiagnostics>().record_with_node(
                 ScriptDiagnosticSeverity::Error,
                 stage,
                 file,
                 line,
                 column,
+                node_id,
                 entity_ctx,
                 Some(hook.fn_name().to_owned()),
                 message,

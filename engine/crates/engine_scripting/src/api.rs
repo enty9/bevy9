@@ -19,7 +19,10 @@ use engine_physics::{
     BodyKind, CastFilter, CharacterMotion2D, CharacterMotion3D, ContactPhase, PhysicsDimension,
     PhysicsWorld2D, PhysicsWorld3D, RigidBody2D, RigidBody3D,
 };
-use engine_scene::spawn_prefab_from_file;
+use engine_scene::{
+    current_model_state, current_sprite_state, play_model_state, play_sprite_state,
+    spawn_prefab_from_file, validate_model_state, validate_sprite_state,
+};
 use rhai::{Array, Dynamic, Engine, EvalAltResult, ImmutableString, Map, Position};
 use serde_json::Value;
 
@@ -132,6 +135,20 @@ pub enum ScriptCommand {
         /// Entity carrying [`AudioEmitter`].
         entity: Entity,
     },
+    /// Switches the 2D `SpriteAnimation` clip state on `entity`.
+    PlaySpriteAnimation {
+        /// Entity carrying `SpriteAnimation`.
+        entity: Entity,
+        /// Authored clip name to activate.
+        state: String,
+    },
+    /// Switches the 3D `ModelAnimation` blend state on `entity`.
+    PlayModelAnimation {
+        /// Entity carrying `ModelAnimation`.
+        entity: Entity,
+        /// Authored blend state name to activate.
+        state: String,
+    },
     /// Instantiates a `.prefab.ron` file at `position`.
     SpawnPrefab {
         /// Prefab UUID string or relative/absolute `.prefab.ron` path.
@@ -157,6 +174,8 @@ pub(crate) struct ScriptCallState {
     pub(crate) fixed_step: bool,
     pub(crate) staged_transform: Option<Transform>,
     pub(crate) staged_fields: HashMap<(Entity, String, String), Dynamic>,
+    pub(crate) staged_sprite_state: Option<String>,
+    pub(crate) staged_model_state: Option<String>,
     pub(crate) commands: Vec<ScriptCommand>,
 }
 
@@ -201,6 +220,8 @@ impl ScriptCallContext {
             state.fixed_step = fixed_step;
             state.staged_transform = staged_transform;
             state.staged_fields.clear();
+            state.staged_sprite_state = None;
+            state.staged_model_state = None;
             state.commands.clear();
         }
 
@@ -252,6 +273,8 @@ impl Drop for WorldSwapGuard<'_> {
         state.active_entity_guid = None;
         state.staged_transform = None;
         state.staged_fields.clear();
+        state.staged_sprite_state = None;
+        state.staged_model_state = None;
     }
 }
 
@@ -335,6 +358,10 @@ pub struct ScriptPhysicsHandle(pub(crate) Arc<Mutex<ScriptCallState>>);
 /// Rhai handle exposing `engine_audio` playback (`audio` variable in scripts).
 #[derive(Clone)]
 pub struct ScriptAudioHandle(pub(crate) Arc<Mutex<ScriptCallState>>);
+
+/// Rhai handle exposing 2D sprite and 3D model animation state switching (`animation` variable in scripts).
+#[derive(Clone)]
+pub struct ScriptAnimationHandle(pub(crate) Arc<Mutex<ScriptCallState>>);
 
 /// Rhai handle exposing world queries, prefab spawning, and despawning (`world` variable in scripts).
 #[derive(Clone)]
@@ -679,6 +706,7 @@ pub(crate) fn register_script_api(engine: &mut Engine, context: &ScriptCallConte
     register_input_api(engine);
     register_physics_api(engine);
     register_audio_api(engine);
+    register_animation_api(engine);
     register_world_api(engine);
     register_events_api(engine);
     register_global_helpers(engine, &context.inner);
@@ -1538,6 +1566,77 @@ fn register_audio_api(engine: &mut Engine) {
     );
 }
 
+fn register_animation_api(engine: &mut Engine) {
+    engine.register_type_with_name::<ScriptAnimationHandle>("AnimationApi");
+
+    engine.register_fn(
+        "play_sprite",
+        |h: &mut ScriptAnimationHandle, state_name: ImmutableString| -> Result<(), Box<EvalAltResult>> {
+            let mut state = h.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let entity = state
+                .active_entity
+                .ok_or_else(|| rhai_err("no active script entity"))?;
+            {
+                let world = state
+                    .world
+                    .as_ref()
+                    .ok_or_else(|| rhai_err("world unavailable outside hook execution"))?;
+                validate_sprite_state(world, entity, state_name.as_str()).map_err(rhai_err)?;
+            }
+            let target = state_name.into_owned();
+            state.staged_sprite_state = Some(target.clone());
+            state.commands.push(ScriptCommand::PlaySpriteAnimation {
+                entity,
+                state: target,
+            });
+            Ok(())
+        },
+    );
+    engine.register_fn(
+        "play_model",
+        |h: &mut ScriptAnimationHandle, state_name: ImmutableString| -> Result<(), Box<EvalAltResult>> {
+            let mut state = h.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let entity = state
+                .active_entity
+                .ok_or_else(|| rhai_err("no active script entity"))?;
+            {
+                let world = state
+                    .world
+                    .as_ref()
+                    .ok_or_else(|| rhai_err("world unavailable outside hook execution"))?;
+                validate_model_state(world, entity, state_name.as_str()).map_err(rhai_err)?;
+            }
+            let target = state_name.into_owned();
+            state.staged_model_state = Some(target.clone());
+            state.commands.push(ScriptCommand::PlayModelAnimation {
+                entity,
+                state: target,
+            });
+            Ok(())
+        },
+    );
+    engine.register_fn("current_sprite", |h: &mut ScriptAnimationHandle| -> String {
+        let state = h.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(staged) = &state.staged_sprite_state {
+            return staged.clone();
+        }
+        let (Some(world), Some(entity)) = (state.world.as_ref(), state.active_entity) else {
+            return String::new();
+        };
+        current_sprite_state(world, entity).unwrap_or_default()
+    });
+    engine.register_fn("current_model", |h: &mut ScriptAnimationHandle| -> String {
+        let state = h.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(staged) = &state.staged_model_state {
+            return staged.clone();
+        }
+        let (Some(world), Some(entity)) = (state.world.as_ref(), state.active_entity) else {
+            return String::new();
+        };
+        current_model_state(world, entity).unwrap_or_default()
+    });
+}
+
 fn register_world_api(engine: &mut Engine) {
     engine.register_type_with_name::<ScriptWorldHandle>("WorldApi");
 
@@ -2276,6 +2375,28 @@ pub fn flush_script_commands(
                             err,
                         );
                     }
+                }
+            }
+            ScriptCommand::PlaySpriteAnimation { entity, state } => {
+                if let Err(err) = play_sprite_state(world, entity, &state) {
+                    emit_runtime_command_diagnostic(
+                        world,
+                        source_file,
+                        entity_ctx,
+                        hook_name,
+                        format!("animation.play_sprite('{state}') failed: {err}"),
+                    );
+                }
+            }
+            ScriptCommand::PlayModelAnimation { entity, state } => {
+                if let Err(err) = play_model_state(world, entity, &state) {
+                    emit_runtime_command_diagnostic(
+                        world,
+                        source_file,
+                        entity_ctx,
+                        hook_name,
+                        format!("animation.play_model('{state}') failed: {err}"),
+                    );
                 }
             }
             ScriptCommand::SpawnPrefab {

@@ -61,6 +61,76 @@ pub struct ModelAnimation {
     pub states: Vec<BlendState>,
 }
 
+impl ModelAnimation {
+    /// Returns the index of the authored [`BlendState`] whose [`BlendState::name`] matches `state`.
+    #[must_use]
+    pub fn state_index(&self, state: &str) -> Option<usize> {
+        self.states.iter().position(|s| s.name == state)
+    }
+}
+
+/// Validates that `entity` carries a [`ModelAnimation`] containing a state named `state`.
+pub fn validate_model_state(world: &World, entity: Entity, state: &str) -> Result<usize, String> {
+    let Some(machine) = world.get::<ModelAnimation>(entity) else {
+        return Err(format!("entity {entity:?} has no ModelAnimation component"));
+    };
+    machine.state_index(state).ok_or_else(|| {
+        let available: Vec<&str> = machine.states.iter().map(|s| s.name.as_str()).collect();
+        format!(
+            "model animation state '{state}' not found (available: [{}])",
+            available.join(", ")
+        )
+    })
+}
+
+/// Switches `entity`'s active [`ModelAnimation`] blend state to `state` without recompiling
+/// the underlying `AnimationGraph` or mutating the authored descriptor.
+pub fn play_model_state(world: &mut World, entity: Entity, state: &str) -> Result<(), String> {
+    let target = validate_model_state(world, entity, state)?;
+    if let Some(mut playback) = world.get_mut::<Playback>(entity) {
+        match &mut *playback {
+            Playback::Idle { requested } | Playback::Loading { requested, .. } => {
+                *requested = Some(target);
+            }
+            Playback::Ready { states, cursor, .. } => {
+                if target >= states.len() {
+                    return Err(format!(
+                        "model animation state index {target} out of range (compiled states: {})",
+                        states.len()
+                    ));
+                }
+                if cursor.state != target || cursor.held {
+                    cursor.state = target;
+                    cursor.time = 0.0;
+                    cursor.held = false;
+                    cursor.entered = false;
+                }
+            }
+        }
+    } else if world.get_entity(entity).is_ok() {
+        world
+            .entity_mut(entity)
+            .insert(Playback::Idle {
+                requested: Some(target),
+            });
+    }
+    Ok(())
+}
+
+/// Returns the name of the currently active (or queued) [`ModelAnimation`] state on `entity`.
+#[must_use]
+pub fn current_model_state(world: &World, entity: Entity) -> Option<String> {
+    let machine = world.get::<ModelAnimation>(entity)?;
+    let idx = match world.get::<Playback>(entity) {
+        Some(Playback::Ready { cursor, .. }) => cursor.state,
+        Some(Playback::Idle { requested } | Playback::Loading { requested, .. }) => {
+            requested.unwrap_or(machine.initial)
+        }
+        None => machine.initial,
+    };
+    machine.states.get(idx).map(|s| s.name.clone())
+}
+
 /// Bevy animation event targeted at the owning model (not a transient glTF bone).
 #[derive(Clone, Debug, AnimationEvent)]
 pub struct ModelAnimationEvent {
@@ -150,6 +220,7 @@ struct Cursor {
     time: f64,
     held: bool,
     entered: bool,
+    applied_state: Option<usize>,
 }
 
 impl Cursor {
@@ -192,16 +263,26 @@ impl Cursor {
     }
 }
 
-#[derive(Component, Default)]
+#[derive(Component)]
 enum Playback {
-    #[default]
-    Idle,
-    Loading(Handle<Gltf>),
+    Idle {
+        requested: Option<usize>,
+    },
+    Loading {
+        handle: Handle<Gltf>,
+        requested: Option<usize>,
+    },
     Ready {
         graph: Handle<AnimationGraph>,
         states: Vec<CompiledState>,
         cursor: Cursor,
     },
+}
+
+impl Default for Playback {
+    fn default() -> Self {
+        Self::Idle { requested: None }
+    }
 }
 
 #[derive(Component)]
@@ -213,7 +294,7 @@ pub(crate) fn register(app: &mut App) {
             |event: On<Remove<ModelAnimation>>,
              mut models: Query<(&mut Playback, Option<&mut SceneGltfModel>)>| {
                 if let Ok((mut playback, model)) = models.get_mut(event.entity) {
-                    *playback = Playback::Idle;
+                    *playback = Playback::Idle { requested: None };
                     // Reinstantiate the bind pose rather than leaving the last sampled bone transforms.
                     if let Some(mut model) = model {
                         model.set_changed();
@@ -247,13 +328,22 @@ fn request_model(
     gltfs: Option<Res<Assets<Gltf>>>,
 ) {
     for (owner, model, mut playback) in &mut models {
-        *playback = Playback::Idle;
+        let pending_request = match &*playback {
+            Playback::Idle { requested } | Playback::Loading { requested, .. } => *requested,
+            Playback::Ready { .. } => None,
+        };
+        *playback = Playback::Idle {
+            requested: pending_request,
+        };
         let (Some(uuid), Some(reg), Some(server), Some(_)) = (model.asset, &reg, &server, &gltfs)
         else {
             continue;
         };
         if let Some(handle) = load_animated_gltf(uuid, reg, server) {
-            *playback = Playback::Loading(handle);
+            *playback = Playback::Loading {
+                handle,
+                requested: pending_request,
+            };
         } else {
             tracing::warn!(?owner, %uuid, "model missing or animation import disabled");
         }
@@ -271,15 +361,16 @@ fn prepare(
         return;
     };
     for (owner, desc, mut playback) in &mut models {
-        let Playback::Loading(handle) = &*playback else {
+        let Playback::Loading { handle, requested } = &*playback else {
             continue;
         };
+        let requested_state = *requested;
         let Some(gltf) = gltfs.get(handle) else {
             if let Some(LoadState::Failed(err)) =
                 server.as_ref().and_then(|s| s.get_load_state(handle.id()))
             {
                 tracing::warn!(?owner, %err, "failed to load animation source");
-                *playback = Playback::Idle;
+                *playback = Playback::Idle { requested: None };
             }
             continue;
         };
@@ -287,17 +378,22 @@ fn prepare(
             continue;
         }
         *playback = match compile(desc, &gltf.animations, &clips) {
-            Ok((graph, states)) => Playback::Ready {
-                graph: graphs.add(graph),
-                states,
-                cursor: Cursor {
-                    state: desc.initial,
-                    ..Default::default()
-                },
-            },
+            Ok((graph, states)) => {
+                let start_state = requested_state
+                    .filter(|&idx| idx < states.len())
+                    .unwrap_or(desc.initial);
+                Playback::Ready {
+                    graph: graphs.add(graph),
+                    states,
+                    cursor: Cursor {
+                        state: start_state,
+                        ..Default::default()
+                    },
+                }
+            }
             Err(error) => {
                 tracing::warn!(?owner, %error, "invalid model animation graph");
-                Playback::Idle
+                Playback::Idle { requested: None }
             }
         };
     }
@@ -350,7 +446,7 @@ fn tick(
         else {
             continue;
         };
-        let previous = cursor.state;
+        let state_changed = cursor.applied_state.is_some_and(|prev| prev != cursor.state);
         cursor.advance(states, time.timestep().as_secs_f64(), |key| {
             commands.trigger_with(
                 ModelAnimationEvent {
@@ -360,6 +456,7 @@ fn tick(
                 AnimationEventTrigger { target: owner },
             );
         });
+        let switched = state_changed || cursor.applied_state != Some(cursor.state);
         for entity in entities {
             let (_, mut player, handle, _) = players.get_mut(entity).expect("player queried above");
             if handle.is_none_or(|h| h.0 != *graph) {
@@ -367,7 +464,7 @@ fn tick(
                 commands
                     .entity(entity)
                     .insert((AnimationGraphHandle(graph.clone()), BoundModelPlayer));
-            } else if cursor.state != previous {
+            } else if switched {
                 player.stop_all();
             }
             // Bevy evaluates these poses in PostUpdate but must not advance the editor's fixed clock.
@@ -378,5 +475,6 @@ fn tick(
                     .set_seek_time((cursor.time as f32).min(length));
             }
         }
+        cursor.applied_state = Some(cursor.state);
     }
 }

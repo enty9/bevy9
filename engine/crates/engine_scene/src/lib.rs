@@ -20,8 +20,14 @@ pub mod prelude {
             SceneGltfModel, ScenePointLight, SceneTilemap, SpriteDesc, StandardMaterialDesc,
         },
         hydration::{HydratedGltfModelRoot, HydratedTilemapTile},
-        model_animation::{ModelAnimation, ModelAnimationEvent, ModelAnimationSystems},
-        sprite_animation::{SpriteAnimation, SpriteAnimationSystems, SpriteClip},
+        model_animation::{
+            current_model_state, play_model_state, validate_model_state, BlendState, ClipInput,
+            ModelAnimation, ModelAnimationEvent, ModelAnimationSystems, TimelineKey,
+        },
+        sprite_animation::{
+            current_sprite_state, play_sprite_state, validate_sprite_state, SpriteAnimation,
+            SpriteAnimationSystems, SpriteClip,
+        },
         pie::{
             capture_pie_snapshot, clear_pie_scene_entities, restore_pie_snapshot, PieRuntimeEntity,
             PieSnapshot,
