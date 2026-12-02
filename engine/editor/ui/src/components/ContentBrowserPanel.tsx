@@ -36,6 +36,7 @@ import {
 } from "../lib/assetDrag";
 import { pickImportAssetFiles } from "../lib/tauriBridge";
 import { isEditableModel } from "../lib/modelTabs";
+import { normalizeVisualScriptPath } from "../lib/visualScript";
 import { BrpRpcError, type BrpClient } from "../protocol/brpClient";
 import type {
   AssetImportSettings,
@@ -50,6 +51,9 @@ interface ContentBrowserPanelProps {
   onCreateModel?: (path: string) => Promise<string>;
   onOpenModel?: (asset: AssetRecord) => Promise<void>;
   openModelIds: string[];
+  onCreateVisualScript?: (scriptPath: string) => void;
+  onEditVisualScript?: (asset: AssetRecord) => void;
+  openScriptIds?: string[];
   snapshot: AssetRegistrySnapshot | null;
   currentFolder: string;
   onChangeFolder: (folder: string) => void;
@@ -137,6 +141,9 @@ export function ContentBrowserPanel({
   onCreateModel,
   onOpenModel,
   openModelIds,
+  onCreateVisualScript,
+  onEditVisualScript,
+  openScriptIds = [],
   snapshot,
   currentFolder,
   onChangeFolder,
@@ -154,6 +161,7 @@ export function ContentBrowserPanel({
 
   const [newFolderOpen, setNewFolderOpen] = useState(false);
   const [modelName, setModelName] = useState<string | null>(null);
+  const [scriptName, setScriptName] = useState<string | null>(null);
   const [newFolderName, setNewFolderName] = useState("");
   const [renamePath, setRenamePath] = useState("");
   const [tagsDraft, setTagsDraft] = useState("");
@@ -217,6 +225,19 @@ export function ContentBrowserPanel({
     }
   }
 
+  function createVisualScript() {
+    if (!onCreateVisualScript || scriptName === null) return;
+    const defaultFolder = currentFolder || "scripts";
+    const normalized = normalizeVisualScriptPath(scriptName, defaultFolder);
+    if (!normalized) {
+      setActionError("Enter a valid script name (e.g. player_logic) without '..' or invalid characters.");
+      return;
+    }
+    setActionError(null);
+    setScriptName(null);
+    onCreateVisualScript(normalized);
+  }
+
   function selectAsset(asset: AssetRecord) {
     setSelectedUuid(asset.uuid);
   }
@@ -229,6 +250,9 @@ export function ContentBrowserPanel({
       return;
     }
     if (asset.kind === "script") {
+      if (onEditVisualScript) {
+        onEditVisualScript(asset);
+      }
       return;
     }
     if (asset.kind === "scene" && onOpenScenePath && snapshot) {
@@ -243,6 +267,7 @@ export function ContentBrowserPanel({
   // Close inline creation bars when switching or stopping projects.
   useEffect(() => {
     setModelName(null);
+    setScriptName(null);
     setNewFolderOpen(false);
   }, [snapshot?.root_dir]);
 
@@ -537,6 +562,19 @@ export function ContentBrowserPanel({
           <button
             type="button"
             className="ghost-btn"
+            disabled={!onCreateVisualScript || !snapshot || busyAction}
+            title="Create a new visual script graph compiled to .rhai"
+            onClick={() => {
+              setNewFolderOpen(false);
+              setModelName(null);
+              setScriptName((prev) => (prev === null ? "new_script" : null));
+            }}
+          >
+            <FileCode2 size={13} /> New Visual Script
+          </button>
+          <button
+            type="button"
+            className="ghost-btn"
             disabled={!onCreateModel || !snapshot || busyAction}
             title={
               onCreateModel
@@ -545,6 +583,7 @@ export function ContentBrowserPanel({
             }
             onClick={() => {
               setNewFolderOpen(false);
+              setScriptName(null);
               setModelName((prev) => (prev === null ? "New Model" : null));
             }}
           >
@@ -554,7 +593,7 @@ export function ContentBrowserPanel({
             type="button"
             className="ghost-btn"
             disabled={!brpClient || busyAction}
-            onClick={() => { setModelName(null); setNewFolderOpen((open) => !open); }}
+            onClick={() => { setModelName(null); setScriptName(null); setNewFolderOpen((open) => !open); }}
             title="New folder inside current directory"
           >
             <FolderPlus size={13} />
@@ -653,6 +692,36 @@ export function ContentBrowserPanel({
         </form>
       )}
 
+      {scriptName !== null && (
+        <form className="cb-inline-bar" onSubmit={(e) => { e.preventDefault(); createVisualScript(); }}>
+          <span className="muted">{currentFolder || "scripts"}/</span>
+          <input
+            autoFocus
+            className="text-input"
+            aria-label="New visual script name"
+            value={scriptName}
+            disabled={busyAction}
+            onFocus={(e) => e.target.select()}
+            onChange={(e) => setScriptName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") setScriptName(null);
+            }}
+          />
+          <span className="muted">.rhai</span>
+          <button type="submit" className="primary-btn" disabled={busyAction}>
+            Create Visual Script
+          </button>
+          <button
+            type="button"
+            className="ghost-btn"
+            disabled={busyAction}
+            onClick={() => setScriptName(null)}
+          >
+            Cancel
+          </button>
+        </form>
+      )}
+
       {actionError && (
         <div className="cb-error-bar">
           <span>{actionError}</span>
@@ -725,10 +794,13 @@ export function ContentBrowserPanel({
                 const thumbUrl = thumbnails[`${asset.uuid}:${asset.source_hash}`];
                 const isSelected = asset.uuid === selectedUuid;
                 const isOpenModel = openModelIds.includes(asset.uuid);
+                const isOpenScript = openScriptIds.includes(asset.uuid);
                 const modelHint =
                   isEditableModel(asset) && onOpenModel
                     ? "Double-click to edit in Blender · "
-                    : "";
+                    : asset.kind === "script" && onEditVisualScript
+                      ? "Double-click to edit visual graph · "
+                      : "";
                 const dragHint =
                   asset.kind === "script"
                     ? "Drag to a ScriptComponent slot in Inspector"
@@ -736,7 +808,7 @@ export function ContentBrowserPanel({
                 return (
                   <div
                     key={asset.uuid}
-                    className={`cb-card ${isSelected ? "selected" : ""} ${isOpenModel ? "cb-card-open" : ""}`}
+                    className={`cb-card ${isSelected ? "selected" : ""} ${isOpenModel || isOpenScript ? "cb-card-open" : ""}`}
                     draggable
                     onDragStart={(e) => handleAssetDragStart(e, asset)}
                     onDragEnd={() => clearDraggedAsset()}
@@ -758,6 +830,11 @@ export function ContentBrowserPanel({
                       {isOpenModel && (
                         <span className="cb-model-open-badge" title="Open in Blender tab">
                           BLENDER
+                        </span>
+                      )}
+                      {isOpenScript && (
+                        <span className="cb-model-open-badge" title="Open in Visual Script tab">
+                          GRAPH
                         </span>
                       )}
                       <span
@@ -897,9 +974,21 @@ export function ContentBrowserPanel({
                     {copiedPath ? "Copied" : "Copy path"}
                   </button>
                 </div>
+                {onEditVisualScript && (
+                  <div className="model-details-bar">
+                    <button
+                      type="button"
+                      className="primary"
+                      disabled={busyAction}
+                      onClick={() => onEditVisualScript(selectedAsset)}
+                    >
+                      <FileCode2 size={12} />
+                      Edit Visual Graph
+                    </button>
+                  </div>
+                )}
                 <div className="muted">
-                  Drag onto a <code>ScriptComponent</code> slot in the Inspector, or select{" "}
-                  <code className="cb-mono">{selectedAsset.relative_path}</code> from the Script picker.
+                  Double-click or click <strong>Edit Visual Graph</strong> to open the node editor, or drag onto a <code>ScriptComponent</code> slot in the Inspector.
                 </div>
               </div>
             )}

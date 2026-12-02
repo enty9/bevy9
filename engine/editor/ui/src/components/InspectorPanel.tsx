@@ -56,6 +56,7 @@ interface InspectorPanelProps {
   onApplyPrefab: (node: SceneTreeNode) => void;
   onRevertPrefab: (node: SceneTreeNode) => void;
   onRevertPrefabComponent: (node: SceneTreeNode, typePath: string) => void;
+  onEditVisualScript?: (assetUuid: string) => void;
   onCollapse: () => void;
 }
 
@@ -78,6 +79,7 @@ export function InspectorPanel({
   onApplyPrefab,
   onRevertPrefab,
   onRevertPrefabComponent,
+  onEditVisualScript,
   onCollapse,
 }: InspectorPanelProps) {
   const pieActive = pieState !== "editing";
@@ -878,6 +880,7 @@ export function InspectorPanel({
                         assets={assets}
                         sceneEntities={sceneEntities}
                         currentEntityGuid={selectedNode.guid}
+                        onEditVisualScript={onEditVisualScript}
                         onChange={(nextVal, immediate) =>
                           handleFieldMutate(typePath, nextVal, immediate)
                         }

@@ -44,6 +44,7 @@ import type {
   ViewportCameraMode,
   ViewportInputEvent,
   ViewportStatePayload,
+  VScriptSaveResult,
   WorldMode,
 } from "./protocol/types";
 import { ConsolePanel } from "./components/ConsolePanel";
@@ -66,6 +67,7 @@ import { TilemapEditor } from "./components/TilemapEditor";
 import { rememberProject } from "./lib/recentProjects";
 import { ViewportPanel } from "./components/ViewportPanel";
 import { ModelWorkspace } from "./components/ModelWorkspace";
+import { VisualScriptEditor, type VisualScriptTabState } from "./components/VisualScriptEditor";
 import { ProfilerPanel } from "./components/ProfilerPanel";
 import { ExtensionPanel, InspectorWidgets } from "./components/ExtensionPanel";
 import { EMPTY_EXTENSIONS, isProjectQuery, type EditorExtensions } from "./lib/editorExtensions";
@@ -151,6 +153,17 @@ function findPrefabRootForGuid(
 
 export type FrameSubscriber = (frame: DecodedViewportFrame) => void;
 
+interface VisualScriptTab {
+  id: string;
+  initialScriptPath: string;
+  initialAssetUuid: string | null;
+  scriptPath: string;
+  assetUuid: string | null;
+  isNew: boolean;
+  dirty: boolean;
+  errorCount: number;
+}
+
 export function App() {
   const [samples, setSamples] = useState<ProjectSummary[]>([]);
   const [hubOpen, setHubOpen] = useState(isRunningInTauri);
@@ -194,6 +207,17 @@ export function App() {
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [nativeDialogOpen, setNativeDialogOpen] = useState(false);
   const models = useModelTabs(hostStatus.project_dir, setBannerError);
+  const [scriptTabs, setScriptTabs] = useState<VisualScriptTab[]>([]);
+  const scriptTabsRef = useRef(scriptTabs);
+  scriptTabsRef.current = scriptTabs;
+  const [activeScriptTabId, setActiveScriptTabId] = useState<string | null>(null);
+  const nextScriptTabSeqRef = useRef(1);
+
+  useEffect(() => {
+    if (activeScriptTabId !== null) {
+      models.hideAll();
+    }
+  }, [activeScriptTabId, models.hideAll]);
 
   useEffect(() => subscribeNativeDialogOpen(setNativeDialogOpen), []);
 
@@ -529,10 +553,144 @@ export function App() {
       if (!asset) {
         throw new Error(`Created ${path}, but it has not been indexed yet`);
       }
+      setActiveScriptTabId(null);
       await models.open(asset);
       return asset.uuid;
     },
     [brpClient, hostStatus.project_dir, models.open],
+  );
+
+  const handleOpenModel = useCallback(
+    async (asset: AssetRecord) => {
+      setActiveScriptTabId(null);
+      await models.open(asset);
+    },
+    [models.open],
+  );
+
+  const openVisualScript = useCallback(
+    (opts: { scriptPath: string; assetUuid: string | null; isNew: boolean }) => {
+      models.setActive(null);
+      models.hideAll();
+      const existing = scriptTabsRef.current.find(
+        (tab) =>
+          (opts.assetUuid && tab.assetUuid === opts.assetUuid) ||
+          (opts.scriptPath && tab.scriptPath === opts.scriptPath),
+      );
+      if (existing) {
+        setActiveScriptTabId(existing.id);
+        return;
+      }
+      const id = `vscript-${nextScriptTabSeqRef.current++}`;
+      const nextTab: VisualScriptTab = {
+        id,
+        initialScriptPath: opts.scriptPath,
+        initialAssetUuid: opts.assetUuid,
+        scriptPath: opts.scriptPath,
+        assetUuid: opts.assetUuid,
+        isNew: opts.isNew,
+        dirty: opts.isNew,
+        errorCount: 0,
+      };
+      setScriptTabs((prev) => [...prev, nextTab]);
+      setActiveScriptTabId(id);
+    },
+    [models.setActive, models.hideAll],
+  );
+
+  const handleCreateVisualScript = useCallback(
+    (scriptPath: string) => {
+      const existingAsset = assetSnapshot?.assets.find(
+        (a) => a.relative_path === scriptPath,
+      );
+      openVisualScript({
+        scriptPath,
+        assetUuid: existingAsset?.uuid ?? null,
+        isNew: !existingAsset,
+      });
+    },
+    [assetSnapshot, openVisualScript],
+  );
+
+  const handleEditVisualScriptAsset = useCallback(
+    (asset: AssetRecord) => {
+      openVisualScript({
+        scriptPath: asset.relative_path,
+        assetUuid: asset.uuid,
+        isNew: false,
+      });
+    },
+    [openVisualScript],
+  );
+
+  const handleEditVisualScriptUuid = useCallback(
+    (assetUuid: string) => {
+      const asset = assetSnapshot?.assets.find((a) => a.uuid === assetUuid);
+      openVisualScript({
+        scriptPath: asset?.relative_path ?? "",
+        assetUuid,
+        isNew: false,
+      });
+    },
+    [assetSnapshot, openVisualScript],
+  );
+
+  const handleSelectScriptTab = useCallback(
+    (id: string | null) => {
+      if (id !== null) {
+        models.setActive(null);
+        models.hideAll();
+      }
+      setActiveScriptTabId(id);
+    },
+    [models.setActive, models.hideAll],
+  );
+
+  const handleCloseScriptTab = useCallback((id: string) => {
+    setScriptTabs((prev) => prev.filter((tab) => tab.id !== id));
+    setActiveScriptTabId((prev) => (prev === id ? null : prev));
+  }, []);
+
+  const handleScriptTabStateChange = useCallback(
+    (id: string, state: VisualScriptTabState) => {
+      setScriptTabs((prev) => {
+        let changed = false;
+        const next = prev.map((tab) => {
+          if (tab.id !== id) return tab;
+          if (
+            tab.dirty === state.dirty &&
+            tab.errorCount === state.errorCount &&
+            tab.scriptPath === state.scriptPath &&
+            tab.assetUuid === state.assetUuid
+          ) {
+            return tab;
+          }
+          changed = true;
+          return {
+            ...tab,
+            dirty: state.dirty,
+            errorCount: state.errorCount,
+            scriptPath: state.scriptPath,
+            assetUuid: state.assetUuid,
+          };
+        });
+        return changed ? next : prev;
+      });
+    },
+    [],
+  );
+
+  const handleVisualScriptSaved = useCallback(
+    async (res: VScriptSaveResult) => {
+      await refreshAssets();
+      appendLog({
+        timestamp_ms: Date.now(),
+        level: "info",
+        target: "vscript",
+        message: `Saved visual script '${res.script_path}' (${res.graph_path})`,
+      });
+    },
+    [refreshAssets, appendLog],
   );
 
   const handleModelSaved = useCallback(
@@ -622,6 +780,7 @@ export function App() {
         return;
       }
       models.setActive(null);
+      setActiveScriptTabId(null);
       try {
         const res = await brpClient.spawnAssetInViewport(
           asset.uuid,
@@ -658,6 +817,7 @@ export function App() {
     setPieBusy(true);
     setBannerError(null);
     models.setActive(null);
+    setActiveScriptTabId(null);
     try {
       const next = await brpClient.piePlay();
       setPieState(next);
@@ -697,6 +857,7 @@ export function App() {
     setPieBusy(true);
     setBannerError(null);
     models.setActive(null);
+    setActiveScriptTabId(null);
     try {
       const next = await brpClient.pieStep({ steps: 1 });
       setPieState(next);
@@ -755,6 +916,10 @@ export function App() {
       setBannerError("Save or close the model tabs before switching projects.");
       return;
     }
+    if (scriptTabs.some((t) => t.dirty) && projectDir !== hostStatus.project_dir) {
+      setBannerError("Save or close unsaved visual script tabs before switching projects.");
+      return;
+    }
     if (hostStatus.state === "running" && sceneDirty) {
       setBannerError("Save the current scene before switching projects.");
       return;
@@ -765,6 +930,8 @@ export function App() {
       const loaded = await loadProjectMetadata(projectDir);
       if (brpClient && pieActiveRef.current) await brpClient.pieStop();
       setPieState(DEFAULT_PIE_STATE);
+      setScriptTabs([]);
+      setActiveScriptTabId(null);
       setSelection([]);
       setHierarchy([]);
       setAssetSnapshot(null);
@@ -781,7 +948,7 @@ export function App() {
     } finally {
       setBusy(false);
     }
-  }, [models.tabs.length, hostStatus.project_dir, hostStatus.state, sceneDirty, brpClient]);
+  }, [models.tabs.length, scriptTabs, hostStatus.project_dir, hostStatus.state, sceneDirty, brpClient]);
 
   const handleNewScene = useCallback(
     async (name: string, worldMode: WorldMode) => {
@@ -793,6 +960,7 @@ export function App() {
         return;
       }
       models.setActive(null);
+      setActiveScriptTabId(null);
       setBusy(true);
       setBannerError(null);
       try {
@@ -826,6 +994,7 @@ export function App() {
         return;
       }
       models.setActive(null);
+      setActiveScriptTabId(null);
       setBusy(true);
       setBannerError(null);
       try {
@@ -1308,6 +1477,10 @@ export function App() {
         }
       }
 
+      if (activeScriptTabId !== null) {
+        return;
+      }
+
       if (
         (event.ctrlKey || event.metaKey) &&
         !event.altKey &&
@@ -1379,6 +1552,7 @@ export function App() {
     };
   }, [
     models.active,
+    activeScriptTabId,
     hubOpen,
     projectDialog,
     busy,
@@ -1458,6 +1632,14 @@ export function App() {
   const openModelIds = useMemo(
     () => models.tabs.map((t) => t.uuid),
     [models.tabs],
+  );
+
+  const openScriptIds = useMemo(
+    () =>
+      scriptTabs
+        .map((t) => t.assetUuid)
+        .filter((uuid): uuid is string => Boolean(uuid)),
+    [scriptTabs],
   );
 
   if (hubOpen) {
@@ -1566,10 +1748,30 @@ export function App() {
           <ModelWorkspace
             tabs={models.tabs}
             active={models.active}
-            occluded={nativeDialogOpen || projectDialog !== null}
+            scriptTabs={scriptTabs}
+            activeScriptTabId={activeScriptTabId}
+            occluded={nativeDialogOpen || projectDialog !== null || activeScriptTabId !== null}
             select={models.setActive}
             close={models.close}
+            selectScriptTab={handleSelectScriptTab}
+            closeScriptTab={handleCloseScriptTab}
             onModelSaved={handleModelSaved}
+            scriptContent={scriptTabs.map((tab) => (
+              <VisualScriptEditor
+                key={tab.id}
+                active={tab.id === activeScriptTabId}
+                occluded={nativeDialogOpen || projectDialog !== null}
+                brpClient={brpClient}
+                initialScriptPath={tab.initialScriptPath}
+                initialAssetUuid={tab.initialAssetUuid}
+                isNewScript={tab.isNew}
+                pieActive={pieActive}
+                assets={assetSnapshot?.assets ?? []}
+                onStateChange={(state) => handleScriptTabStateChange(tab.id, state)}
+                onSaved={handleVisualScriptSaved}
+                onClose={() => handleCloseScriptTab(tab.id)}
+              />
+            ))}
           >
             <ViewportPanel
               sceneName={sceneName}
@@ -1610,8 +1812,11 @@ export function App() {
           <ContentBrowserPanel
             onEditTilemap={brpClient && !pieActive ? uuid => { setTilemapUuid(uuid); setProjectDialog("tilemap"); } : undefined}
             onCreateModel={isRunningInTauri() && hostStatus.project_dir ? createModel : undefined}
-            onOpenModel={isRunningInTauri() && hostStatus.project_dir ? models.open : undefined}
+            onOpenModel={isRunningInTauri() && hostStatus.project_dir ? handleOpenModel : undefined}
             openModelIds={openModelIds}
+            onCreateVisualScript={brpClient ? handleCreateVisualScript : undefined}
+            onEditVisualScript={brpClient ? handleEditVisualScriptAsset : undefined}
+            openScriptIds={openScriptIds}
             snapshot={assetSnapshot}
             currentFolder={activeAssetFolder}
             onChangeFolder={setActiveAssetFolder}
@@ -1656,6 +1861,7 @@ export function App() {
             onRevertPrefabComponent={(node, typePath) =>
               void handleRevertPrefabComponent(node, typePath)
             }
+            onEditVisualScript={brpClient ? handleEditVisualScriptUuid : undefined}
             onCollapse={() => updateLayout({ ...layout, rightCollapsed: true })}
           />
           </InspectorWidgets.Provider>

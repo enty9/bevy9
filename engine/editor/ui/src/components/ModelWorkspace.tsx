@@ -1,7 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { AlertTriangle, Box, Monitor, Save, X } from "lucide-react";
+import { AlertTriangle, Box, FileCode2, Monitor, Save, X } from "lucide-react";
 import type { ModelTab } from "../lib/modelTabs";
+
+export interface WorkspaceScriptTab {
+  id: string;
+  scriptPath: string;
+  dirty: boolean;
+  errorCount: number;
+}
 
 interface Status {
   ready: boolean;
@@ -20,10 +27,15 @@ interface TabBadge {
 interface Props {
   tabs: ModelTab[];
   active: string | null;
+  scriptTabs?: WorkspaceScriptTab[];
+  activeScriptTabId?: string | null;
   occluded?: boolean;
   select: (token: string | null) => void;
   close: (token: string) => Promise<void>;
+  selectScriptTab?: (id: string | null) => void;
+  closeScriptTab?: (id: string) => void;
   onModelSaved?: (tab: ModelTab) => Promise<void> | void;
+  scriptContent?: ReactNode;
   children: ReactNode;
 }
 
@@ -53,10 +65,15 @@ function hasOverlappingDomOverlay(bounds: DOMRect): boolean {
 export function ModelWorkspace({
   tabs,
   active,
+  scriptTabs = [],
+  activeScriptTabId = null,
   occluded = false,
   select,
   close,
+  selectScriptTab,
+  closeScriptTab,
   onModelSaved,
+  scriptContent,
   children,
 }: Props) {
   const [closing, setClosing] = useState<string | null>(null);
@@ -69,7 +86,11 @@ export function ModelWorkspace({
   const onModelSavedRef = useRef(onModelSaved);
   onModelSavedRef.current = onModelSaved;
 
-  const activeTab = tabs.find((tab) => tab.token === active) ?? null;
+  const activeScriptTab =
+    scriptTabs.find((tab) => tab.id === activeScriptTabId) ?? null;
+  const activeTab = activeScriptTab
+    ? null
+    : (tabs.find((tab) => tab.token === active) ?? null);
 
   useEffect(() => {
     const valid = new Set(tabs.map((tab) => tab.token));
@@ -123,9 +144,19 @@ export function ModelWorkspace({
   const switchTo = useCallback(
     (token: string | null) => {
       setClosing(null);
+      selectScriptTab?.(null);
       select(token);
     },
-    [select],
+    [select, selectScriptTab],
+  );
+
+  const switchToScript = useCallback(
+    (id: string) => {
+      setClosing(null);
+      select(null);
+      selectScriptTab?.(id);
+    },
+    [select, selectScriptTab],
   );
 
   const handleBadgeChange = useCallback((token: string, next: TabBadge) => {
@@ -158,6 +189,7 @@ export function ModelWorkspace({
           await close(token);
           return;
         }
+        selectScriptTab?.(null);
         select(token);
         setClosing(token);
       } catch {
@@ -168,16 +200,16 @@ export function ModelWorkspace({
         closingTokensRef.current.delete(token);
       }
     },
-    [saving, tabs, reportSaved, close, select],
+    [saving, tabs, reportSaved, close, select, selectScriptTab],
   );
 
   return (
     <section className="model-workspace">
-      {tabs.length > 0 && (
+      {(tabs.length > 0 || scriptTabs.length > 0) && (
         <nav className="model-tabs" aria-label="Viewport documents">
           <button
             type="button"
-            className={`model-tab-btn ${!activeTab ? "active" : ""}`}
+            className={`model-tab-btn ${!activeTab && !activeScriptTab ? "active" : ""}`}
             disabled={saving}
             onClick={() => switchTo(null)}
           >
@@ -228,9 +260,53 @@ export function ModelWorkspace({
               </div>
             );
           })}
+          {scriptTabs.map((tab) => {
+            const isSelected = activeScriptTab?.id === tab.id;
+            const fileName = tab.scriptPath.split("/").pop() ?? tab.scriptPath;
+            return (
+              <div
+                key={tab.id}
+                className={`model-tab vscript-doc-tab ${isSelected ? "active" : ""}`}
+              >
+                <button
+                  type="button"
+                  className={`model-tab-btn ${isSelected ? "active" : ""}`}
+                  title={tab.scriptPath}
+                  disabled={saving}
+                  onClick={() => switchToScript(tab.id)}
+                >
+                  <FileCode2 size={12} className="vscript-tab-icon" />
+                  <span className="truncate">{fileName}</span>
+                  {tab.dirty && (
+                    <span className="model-tab-dirty" title="Unsaved visual script changes">
+                      *
+                    </span>
+                  )}
+                  {tab.errorCount > 0 && (
+                    <AlertTriangle
+                      size={11}
+                      className="model-tab-error-icon"
+                      aria-label={`${tab.errorCount} visual script errors`}
+                    />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  className="model-tab-close"
+                  aria-label={`Close ${tab.scriptPath}`}
+                  title="Close visual script tab"
+                  disabled={saving}
+                  onClick={() => closeScriptTab?.(tab.id)}
+                >
+                  <X size={12} />
+                </button>
+              </div>
+            );
+          })}
         </nav>
       )}
-      {!activeTab && children}
+      {!activeTab && !activeScriptTab && children}
+      {scriptContent}
       {tabs.map((tab) => (
         <ModelSurface
           key={tab.token}

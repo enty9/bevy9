@@ -1,6 +1,6 @@
 import { useContext, useEffect, useRef, useState, type DragEvent as ReactDragEvent } from "react";
 import { InspectorWidgets } from "./ExtensionPanel";
-import { Plus, RotateCcw, Trash2, X } from "lucide-react";
+import { FileCode2, Plus, RotateCcw, Trash2, X } from "lucide-react";
 import {
   clearDraggedAsset,
   isAssetDragActive,
@@ -400,6 +400,7 @@ interface SchemaFieldProps {
   assets?: AssetRecord[];
   sceneEntities?: SceneEntityOption[];
   currentEntityGuid?: string;
+  onEditVisualScript?: (assetUuid: string) => void;
   onChange: (next: unknown, immediate?: boolean) => void;
 }
 
@@ -1339,12 +1340,14 @@ function ScriptPropertiesField({ value, onChange }: ScriptPropertiesFieldProps) 
 interface ScriptComponentFieldProps {
   value: unknown;
   assets: AssetRecord[];
+  onEditVisualScript?: (assetUuid: string) => void;
   onChange: (next: unknown, immediate?: boolean) => void;
 }
 
 function ScriptComponentField({
   value,
   assets,
+  onEditVisualScript,
   onChange,
 }: ScriptComponentFieldProps) {
   const obj =
@@ -1393,6 +1396,20 @@ function ScriptComponentField({
         }
       />
 
+      {scriptUuid && onEditVisualScript && (
+        <div className="script-graph-action-row">
+          <button
+            type="button"
+            className="primary"
+            title="Open visual node graph for this script"
+            onClick={() => onEditVisualScript(scriptUuid)}
+          >
+            <FileCode2 size={12} />
+            Edit Graph
+          </button>
+        </div>
+      )}
+
       {isUnassigned && (
         <div className="muted script-hint">
           Select or drop a <code>.rhai</code> script asset above.
@@ -1416,6 +1433,7 @@ export function SchemaField({
   assets,
   sceneEntities,
   currentEntityGuid,
+  onEditVisualScript,
   onChange,
 }: SchemaFieldProps) {
   const widgets = useContext(InspectorWidgets);
@@ -1469,6 +1487,7 @@ export function SchemaField({
       <ScriptComponentField
         value={value}
         assets={assets ?? []}
+        onEditVisualScript={onEditVisualScript}
         onChange={onChange}
       />
     );

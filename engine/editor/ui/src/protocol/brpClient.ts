@@ -32,6 +32,14 @@ import type {
   SpawnPresetParams,
   SpawnPresetResult,
   ViewportMode,
+  VScriptCompileParams,
+  VScriptCompileResult,
+  VScriptDiagnosticsParams,
+  VScriptDiagnosticsResult,
+  VScriptLoadParams,
+  VScriptLoadResult,
+  VScriptSaveParams,
+  VScriptSaveResult,
   WorldTreeResult,
 } from "./types";
 
@@ -340,5 +348,23 @@ export class BrpClient {
 
   getPieState(): Promise<PieStateResult> {
     return this.call<PieStateResult>("engine.pie.state");
+  }
+
+  vscriptLoad(params: VScriptLoadParams): Promise<VScriptLoadResult> {
+    return this.call<VScriptLoadResult>("engine.vscript.load", params);
+  }
+
+  vscriptCompile(params: VScriptCompileParams): Promise<VScriptCompileResult> {
+    return this.call<VScriptCompileResult>("engine.vscript.compile", params);
+  }
+
+  vscriptSave(params: VScriptSaveParams): Promise<VScriptSaveResult> {
+    return this.call<VScriptSaveResult>("engine.vscript.save", params);
+  }
+
+  vscriptDiagnostics(
+    params: VScriptDiagnosticsParams = {},
+  ): Promise<VScriptDiagnosticsResult> {
+    return this.call<VScriptDiagnosticsResult>("engine.vscript.diagnostics", params);
   }
 }

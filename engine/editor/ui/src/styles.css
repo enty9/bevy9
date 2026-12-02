@@ -2470,6 +2470,27 @@ button.ghost-btn:hover:not(:disabled) {
   gap: 8px;
 }
 
+.script-graph-action-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.script-graph-action-row button {
+  padding: 4px 9px;
+  font-size: 12px;
+}
+
+.vscript-tab-icon {
+  color: #f39ec0;
+  flex-shrink: 0;
+}
+
+.model-tab.vscript-doc-tab.active {
+  box-shadow: inset 0 -2px 0 #eb7aa7;
+}
+
 .script-hint {
   font-size: 11px;
   line-height: 1.4;

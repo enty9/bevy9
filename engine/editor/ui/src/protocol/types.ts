@@ -1,3 +1,5 @@
+import type { VisualDiagnostic, VisualScriptGraph } from "../lib/visualScript";
+
 export const PROTOCOL_VERSION = 1;
 export const FRAME_MAGIC = "BV9F";
 export const FRAME_HEADER_BYTES = 28;
@@ -480,4 +482,55 @@ export interface AssetSpawnInViewportResult {
   guid: string;
   entity_bits: number;
   name: string;
+}
+
+export interface VScriptLoadParams {
+  asset_uuid?: string | null;
+  script_path?: string | null;
+}
+
+export interface VScriptLoadResult {
+  asset_uuid: string | null;
+  script_path: string;
+  has_graph: boolean;
+  graph: VisualScriptGraph;
+  rhai_source: string;
+  line_to_node: Record<string, string>;
+  diagnostics: VisualDiagnostic[];
+}
+
+export interface VScriptCompileParams {
+  graph: VisualScriptGraph;
+}
+
+export interface VScriptCompileResult {
+  ok: boolean;
+  rhai_source: string;
+  line_to_node: Record<string, string>;
+  diagnostics: VisualDiagnostic[];
+}
+
+export interface VScriptSaveParams {
+  asset_uuid?: string | null;
+  script_path: string;
+  graph: VisualScriptGraph;
+}
+
+export interface VScriptSaveResult {
+  saved: boolean;
+  asset_uuid: string | null;
+  script_path: string;
+  graph_path: string;
+  rhai_source: string;
+  line_to_node: Record<string, string>;
+  diagnostics: VisualDiagnostic[];
+}
+
+export interface VScriptDiagnosticsParams {
+  asset_uuid?: string | null;
+  script_path?: string | null;
+}
+
+export interface VScriptDiagnosticsResult {
+  diagnostics: VisualDiagnostic[];
 }
