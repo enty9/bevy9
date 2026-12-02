@@ -1,0 +1,11 @@
+schema_version = 1
+
+[project]
+id = "90000000-0000-4000-8000-000000000001"
+name = "Plugin Demo"
+version = "0.1.0"
+default_mode = "2d"
+startup_scene = "scenes/main.level.ron"
+
+[window]
+title = "Project plugin demo"

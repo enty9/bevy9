@@ -1,0 +1,21 @@
+[package]
+name = "engine_sdk"
+description = "Static project plugin contract for the editor host and standalone games"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+bevy_app.workspace = true
+bevy_ecs.workspace = true
+bevy_reflect.workspace = true
+engine_scene.workspace = true
+engine_scripting.workspace = true
+rhai.workspace = true
+serde.workspace = true
+serde_json.workspace = true

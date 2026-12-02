@@ -147,15 +147,15 @@ impl ScriptRuntime {
     /// Creates a [`ScriptRuntime`] backed by [`RhaiBackend`] using `sandbox` limits.
     #[must_use]
     pub fn with_sandbox(sandbox: ScriptSandboxConfig) -> Self {
+        Self::with_rhai(sandbox, |_| {})
+    }
+
+    /// Configure project functions on the same sandboxed engine used by hooks and hot reload.
+    pub fn with_rhai(sandbox: ScriptSandboxConfig, configure: impl FnOnce(&mut rhai::Engine)) -> Self {
         let call_context = ScriptCallContext::new();
-        let backend = RhaiBackend::new(sandbox.clone(), call_context.clone());
-        Self {
-            backend: Box::new(backend),
-            call_context,
-            scratch_world: Some(World::new()),
-            active_entities: HashSet::new(),
-            applied_sandbox: sandbox,
-        }
+        let mut backend = RhaiBackend::new(sandbox, call_context.clone());
+        configure(backend.engine_mut());
+        Self::with_backend(backend, call_context)
     }
 
     /// Creates a [`ScriptRuntime`] wrapping a custom [`ScriptBackend`] implementation.

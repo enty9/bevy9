@@ -21,6 +21,7 @@ engine_input.workspace = true
 engine_physics.workspace = true
 engine_scene.workspace = true
 engine_scripting.workspace = true
+engine_sdk.workspace = true
 
 [dev-dependencies]
 tempfile = "3"

@@ -10,6 +10,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+engine_sdk.workspace = true
 engine_assets = { workspace = true }
 engine_input = { workspace = true }
 engine_physics = { workspace = true }

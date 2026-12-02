@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type DragEvent as ReactDragEvent } from "react";
+import { useContext, useEffect, useRef, useState, type DragEvent as ReactDragEvent } from "react";
+import { InspectorWidgets } from "./ExtensionPanel";
 import { Plus, RotateCcw, Trash2, X } from "lucide-react";
 import {
   clearDraggedAsset,
@@ -1417,6 +1418,7 @@ export function SchemaField({
   currentEntityGuid,
   onChange,
 }: SchemaFieldProps) {
+  const widgets = useContext(InspectorWidgets);
   const def: BrpSchemaType | undefined = schema?.[typePath];
   const propRowClass = label ? "prop-row" : "prop-row prop-row-full";
 
@@ -1806,10 +1808,11 @@ export function SchemaField({
       label === "slope_degrees" ||
       label === "step_height" ||
       label === "ground_snap";
-    const sliderMin = isPitchSlider ? 0.125 : 0;
-    const sliderMax = isPitchSlider ? 4.0 : 1;
-    const sliderStep = isPitchSlider ? 0.05 : 0.01;
-    const hasSlider = isUnitSlider || isPitchSlider;
+    const widget = parentTypePath && label ? widgets[parentTypePath]?.[label] : undefined;
+    const sliderMin = widget?.minimum ?? (isPitchSlider ? 0.125 : 0);
+    const sliderMax = widget?.maximum ?? (isPitchSlider ? 4.0 : 1);
+    const sliderStep = widget?.multipleOf ?? (isPitchSlider ? 0.05 : 0.01);
+    const hasSlider = Boolean(widget) || isUnitSlider || isPitchSlider;
     const step =
       def?.type === "integer" || typePath.startsWith("u") || typePath.startsWith("i")
         ? 1
@@ -1819,12 +1822,13 @@ export function SchemaField({
 
     return (
       <div className={propRowClass}>
-        {label && <span className="prop-label">{label}</span>}
+        {label && <span className="prop-label">{widget?.title || label}</span>}
         <div className="scalar-control">
           {hasSlider && (
             <input
               type="range"
               className="unit-slider"
+              aria-label={widget?.title || label}
               min={sliderMin}
               max={sliderMax}
               step={sliderStep}

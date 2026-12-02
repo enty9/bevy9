@@ -141,6 +141,15 @@ pub fn build_app(cli: &RuntimeCli) -> anyhow::Result<App> {
 
 /// Builds a configured Bevy [`App`] from [`RuntimeCli`] and [`RuntimeOptions`].
 pub fn build_app_with_options(cli: &RuntimeCli, options: RuntimeOptions) -> anyhow::Result<App> {
+    build_app_with_plugins(cli, options, &[])
+}
+
+/// Builds a project-specific host with statically linked game extensions.
+pub fn build_app_with_plugins(
+    cli: &RuntimeCli,
+    options: RuntimeOptions,
+    plugins: &[&dyn engine_sdk::EnginePlugin],
+) -> anyhow::Result<App> {
     let (manifest, paths) = match &cli.project {
         Some(project_path) => {
             let (manifest, paths) = ProjectManifest::load_from_path(project_path)?;
@@ -350,8 +359,9 @@ pub fn build_app_with_options(cli: &RuntimeCli, options: RuntimeOptions) -> anyh
         EngineInputPlugin,
         EnginePhysicsPlugin,
         EngineAudioPlugin,
-        EngineScriptingPlugin,
     ));
+    engine_sdk::install(&mut app, plugins, mode == RuntimeMode::Editor)?;
+    app.add_plugins(EngineScriptingPlugin);
     if mode != RuntimeMode::Headless {
         app.add_plugins(PhysicsDebugPlugin);
     }

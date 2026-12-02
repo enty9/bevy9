@@ -28,7 +28,8 @@ use bevy_app::{App, FixedUpdate, Plugin, PostUpdate, PreUpdate, Update};
 use bevy_ecs::{
     observer::On,
     schedule::{common_conditions::resource_exists, IntoScheduleConfigs},
-    system::Res,
+    system::{In, Res},
+    world::World,
 };
 use bevy_gizmos::gizmos::GizmoStorage;
 use bevy_picking::{backend::ray::RayMap, PickingSystems};
@@ -36,6 +37,7 @@ use engine_core::schedule::{EngineFixedSet, EngineSet};
 use engine_protocol::{EditorLogEntry, LogLevel, ServerIpcMessage};
 use engine_render::picking::EditorOverlayGizmoGroup;
 use engine_scene::SceneSerializationFilter;
+use engine_sdk::EditorExtensions;
 use engine_scripting::{
     allow_in_scene_filter, register_components, ScriptDiagnosticEvent, ScriptDiagnosticSeverity,
     ScriptReloadedEvent,
@@ -74,7 +76,14 @@ impl Plugin for EditorBridgePlugin {
         app.add_observer(forward_script_diagnostic_to_ipc)
             .add_observer(forward_script_reload_to_ipc);
 
-        app.add_plugins(brp::build_remote_plugin());
+        let mut remote = brp::build_remote_plugin();
+        let extensions = app.world_mut().get_resource_or_init::<EditorExtensions>();
+        for (method, query) in extensions.queries() {
+            remote = remote.with_method_main(method, move |In(params), world: &World| {
+                query(world, params).map_err(bevy_remote::BrpError::internal)
+            });
+        }
+        app.add_plugins(remote);
         if config.enable_http_brp {
             app.add_plugins(brp::build_remote_http_plugin(&config));
         }

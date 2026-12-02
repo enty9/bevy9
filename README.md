@@ -39,6 +39,7 @@ bevy9/
     ├── Cargo.toml
     ├── crates/
     │   ├── engine_core/          # Идентификаторы EntityGuid/AssetUuid, ProjectManifest, расписание EngineSet
+    │   ├── engine_sdk/           # Контракт проектных Rust-плагинов: ECS, Rhai и расширения редактора
     │   ├── engine_protocol/      # JSON-RPC (BRP) контракты, WebSocket IPC сообщения и бинарный фрейм-кодек
     │   ├── engine_assets/        # AssetRegistry, *.b9meta, importers, TilemapAsset, .cache/ddc, ThumbnailService
     │   ├── engine_input/         # Input Actions, контексты и сохранение привязок
@@ -54,6 +55,7 @@ bevy9/
     │   ├── src-tauri/            # Tauri v2 оболочка и супервизор процесса engine_runtime
     │   └── ui/                   # React + TypeScript UI редактора (Vite)
     └── samples/
+        ├── plugin_demo/          # Проект со своим rust_game: индикатор заряда и вкладка Gauges
         ├── sandbox_3d/           # Демо 3D-проекта (шахматная текстура, .glb кристалл, сцена main.level.ron)
         └── sandbox_2d/           # Демо 2D-проекта (пиксель-арт тайлсет 2x2, .tilemap.ron, 2D сцена)
 ```
@@ -116,6 +118,24 @@ cd engine/editor/src-tauri && cargo tauri dev
 1. Откройте нижнюю вкладку **Profiler**. Она показывает интервал кадра, CPU-время основного мира и рендера, число сущностей, память пикселей изображений на CPU и буферов мешей на GPU. В таблице — суммарное и пиковое время систем за последний интервал опроса. Замеры систем включают вложенную работу и могут перекрываться. **Tracked draws** считает отправки через отслеживаемые проходы Bevy; один multi-draw — одна отправка. При паузе или закрытии вкладки сбор прекращается через две секунды без опроса.
 2. Во вьюпорте сравните **Low / Medium / High / Ultra**. Low использует малые карты теней и минимум эффектов, Medium добавляет SMAA, High — для 3D TAA, SSAO и Bloom, Ultra — также SSR и объёмный туман в сценах с объёмами. В 2D используется SMAA начиная с Medium. Выберите **Project (…)** для возврата к настройкам проекта. Профиль из **Project Settings → Render profile** применяется к редактору и standalone-игре при следующем запуске. Старые значения `performance`, `balanced`, `quality` читаются как `low`, `medium`, `high`.
 3. В 3D переключите **Lit / Unlit / Wireframe / Normals / Depth**. **Unlit** показывает базовый цвет непрозрачных материалов deferred-прохода; прозрачные и forward-only материалы, в том числе PBR-графы, в этот буфер не попадают. **Wireframe** накладывает рёбра поверх сцены и доступен на поддерживаемых GPU. Диагностические режимы относятся к камере редактирования и не применяются в PIE.
+
+### Проектный плагин на Rust
+
+[Plugin Demo](engine/samples/plugin_demo) содержит индикатор заряда. Его [проектный крейт](engine/samples/plugin_demo/rust_game/src/lib.rs) реализует `engine_sdk::EnginePlugin`: регистрирует отражённый компонент `Gauge`, систему отрисовки, загрузчик подписей `.dial` и Rhai-функцию `gauge_fraction(percent)`. Код статически линкуется с хостом и плеером; после изменения Rust-кода пересоберите соответствующий бинарник.
+
+1. Из корня репозитория соберите хост и запустите с ним Tauri (пример для Linux/macOS):
+
+   ```sh
+   cargo build --locked --manifest-path engine/Cargo.toml -p plugin_demo --features host --bin plugin_host
+   export BEVY9_RUNTIME_BIN="$PWD/engine/target/debug/plugin_host"
+   (cd engine/editor/src-tauri && cargo tauri dev)
+   ```
+
+   В Windows укажите абсолютный путь к `plugin_host.exe` в `BEVY9_RUNTIME_BIN`. Переменная выбирает хост на весь сеанс редактора.
+2. Откройте **Plugin Demo** в Project Hub. Выберите **Battery → Gauge** и передвиньте **Charge (%)**: длина зелёной полосы изменится. В нижней вкладке **Gauges** нажмите **Refresh**: рядом с подписью из `battery.dial` появится новое значение. Проверьте **Undo / Redo** и **Save Scene**.
+3. Нажмите **Build & Export → Build & Run** либо выполните `cargo run --manifest-path engine/Cargo.toml -p engine_build -- --project engine/samples/plugin_demo --output /путь/к/новой/папке`. При наличии `rust_game/Cargo.toml` экспортер собирает бин `game_player` с feature `player` и помещает его рядом с `game.pak` под именем `engine_player`. Для этой сборки Cargo использует `--locked`; храните lock-файл проекта в репозитории. Параметр `--player` по-прежнему принимает готовый бинарник.
+
+Для своего проекта скопируйте структуру [rust_game](engine/samples/plugin_demo/rust_game/Cargo.toml) и укажите пути к той же ревизии движка. `build` подключает системы и `AssetLoader` через Bevy `App`, а `register_scene_component` включает тип в сериализацию сцен, префабов и PIE. В `register_editor` можно зарегистрировать запрос `game.*`, вкладку-таблицу по JSON Schema (массив объектов со скалярными столбцами) и числовой виджет инспектора (`minimum`, `maximum`, `multipleOf`). UI получает объявления через `engine.extensions.list`; изменения полей проходят через обычный стек Undo/Redo.
 
 ### Запуск standalone `engine_runtime`
 

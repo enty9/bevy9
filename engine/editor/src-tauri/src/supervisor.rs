@@ -188,14 +188,15 @@ impl EngineSupervisor {
         );
 
         let engine_root = discover_engine_root();
-        let runtime_bin =
-            match resolve_or_build_runtime_binary(self, app, engine_root.as_deref(), my_gen) {
-                Ok(bin) => bin,
-                Err(err) => {
-                    self.mark_failed(Some(app), my_gen, err.clone());
-                    return Err(err);
-                }
-            };
+        let runtime_bin = match resolve_or_build_runtime_binary(
+            self, app, engine_root.as_deref(), Path::new(&summary.root_dir), my_gen,
+        ) {
+            Ok(bin) => bin,
+            Err(err) => {
+                self.mark_failed(Some(app), my_gen, err.clone());
+                return Err(err);
+            }
+        };
 
         if !self.is_generation(my_gen) {
             return Err("Engine Host startup was superseded".to_owned());
@@ -635,13 +636,19 @@ fn resolve_or_build_runtime_binary(
     supervisor: &EngineSupervisor,
     app: &AppHandle,
     engine_root: Option<&Path>,
+    project_dir: &Path,
     my_gen: u64,
 ) -> Result<PathBuf, String> {
     if let Some(explicit) = std::env::var_os("BEVY9_RUNTIME_BIN") {
         let path = PathBuf::from(explicit);
         if path.is_file() {
-            return Ok(path);
+            return path.canonicalize().map_err(|err| err.to_string());
         }
+        return Err(format!("BEVY9_RUNTIME_BIN is not a file: {}", path.display()));
+    }
+
+    if project_dir.join("rust_game/Cargo.toml").is_file() {
+        return Err("This project uses a Rust plugin. Build its project host and launch the editor with BEVY9_RUNTIME_BIN pointing to that executable.".to_owned());
     }
 
     let bin_name = if cfg!(windows) {

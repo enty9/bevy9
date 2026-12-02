@@ -61,7 +61,7 @@ export function persistLayout(state: DockLayoutState): void {
   }
 }
 
-export type BottomDockTab = "content" | "console" | "profiler";
+export type BottomDockTab = "content" | "console" | "profiler" | `game.${string}`;
 
 interface DockLayoutProps {
   layout: DockLayoutState;
@@ -71,6 +71,8 @@ interface DockLayoutProps {
   bottomContentBrowser: ReactNode;
   bottomConsole: ReactNode;
   bottomProfiler: ReactNode;
+  projectTabs: { id: `game.${string}`; title: string }[];
+  projectPanel: ReactNode;
   activeBottomTab: BottomDockTab;
   onChangeBottomTab: (tab: BottomDockTab) => void;
   consoleBadgeCount?: number;
@@ -87,6 +89,8 @@ export function DockLayout({
   bottomContentBrowser,
   bottomConsole,
   bottomProfiler,
+  projectTabs,
+  projectPanel,
   activeBottomTab,
   onChangeBottomTab,
   consoleBadgeCount = 0,
@@ -228,6 +232,9 @@ export function DockLayout({
               >
                 Profiler
               </button>
+              {projectTabs.map(tab => <button key={tab.id} type="button"
+                className={`bottom-tab-btn ${activeBottomTab === tab.id ? "active" : ""}`}
+                onClick={() => onChangeBottomTab(tab.id)}>{tab.title}</button>)}
               <div className="bottom-tabs-spacer" />
               <button
                 type="button"
@@ -238,7 +245,7 @@ export function DockLayout({
               </button>
             </div>
             <div className="bottom-dock-body">
-              {activeBottomTab === "content" ? bottomContentBrowser : activeBottomTab === "console" ? bottomConsole : bottomProfiler}
+              {activeBottomTab === "console" ? bottomConsole : activeBottomTab === "profiler" ? bottomProfiler : projectPanel ?? bottomContentBrowser}
             </div>
           </section>
         ) : (

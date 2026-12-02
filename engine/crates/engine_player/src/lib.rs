@@ -1,5 +1,7 @@
 //! Editor-independent game bootstrap. All game content comes from `game.pak`.
 
+pub mod cli;
+
 use std::{path::Path, sync::Arc, time::Duration};
 
 use anyhow::{ensure, Context};
@@ -30,6 +32,16 @@ use engine_scripting::{EngineScriptingPlugin, ScriptExecutionOptions, ScriptHotR
 
 /// Loads a distribution directory and constructs its windowed or headless simulation.
 pub fn build_game(dir: &Path, headless: bool, max_frames: Option<u32>) -> anyhow::Result<App> {
+    build_game_with_plugins(dir, headless, max_frames, &[])
+}
+
+/// Loads a standalone package using the same game registrations as the project host.
+pub fn build_game_with_plugins(
+    dir: &Path,
+    headless: bool,
+    max_frames: Option<u32>,
+    plugins: &[&dyn engine_sdk::EnginePlugin],
+) -> anyhow::Result<App> {
     let (manifest, _) = ProjectManifest::load_from_dir(dir)?;
     let archive = Arc::new(PakArchive::open(dir.join("game.pak")).context("opening game.pak")?);
     let scene_path = package_key(Path::new(&manifest.project.startup_scene))?;
@@ -106,8 +118,9 @@ pub fn build_game(dir: &Path, headless: bool, max_frames: Option<u32>) -> anyhow
             EngineInputPlugin,
             EnginePhysicsPlugin,
             EngineAudioPlugin,
-            EngineScriptingPlugin,
         ));
+    engine_sdk::install(&mut app, plugins, false)?;
+    app.add_plugins(EngineScriptingPlugin);
     if !headless {
         app.add_plugins(bevy_settings::SettingsPlugin::new(&format!(
             "bevy9-{}",

@@ -1,0 +1,29 @@
+(
+    schema_version: 1,
+    name: "Project plugin demo",
+    world_mode: "2d",
+    world: (resources: {}, entities: {
+        4294967294: (components: {
+            "bevy_ecs::name::Name": "Battery",
+            "engine_core::guid::EntityGuid": ("90000000-0000-4000-8000-000000000002"),
+            "engine_scene::components::SceneEntity": (),
+            "bevy_transform::components::transform::Transform": (
+                translation:(0.0,0.0,0.0), rotation:(0.0,0.0,0.0,1.0), scale:(1.0,1.0,1.0),
+            ),
+            "engine_scene::components::SpriteDesc": (
+                color: Srgba((red:0.2, green:0.8, blue:0.35, alpha:1.0)), texture:None,
+                atlas_index:None, custom_size:Some((225.0,36.0)), flip_x:false, flip_y:false,
+            ),
+            "plugin_demo::Gauge": (percent: 75.0, dial: "battery.dial"),
+        }),
+        4294967293: (components: {
+            "bevy_ecs::name::Name": "Game Camera",
+            "engine_core::guid::EntityGuid": ("90000000-0000-4000-8000-000000000003"),
+            "engine_scene::components::SceneEntity": (),
+            "bevy_transform::components::transform::Transform": (
+                translation:(0.0,0.0,0.0), rotation:(0.0,0.0,0.0,1.0), scale:(1.0,1.0,1.0),
+            ),
+            "engine_scene::components::SceneCamera2d": (scale:1.0, active:true),
+        }),
+    }),
+)

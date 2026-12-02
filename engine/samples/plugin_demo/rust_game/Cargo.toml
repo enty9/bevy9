@@ -1,0 +1,44 @@
+[package]
+name = "plugin_demo"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+host = ["dep:engine_runtime", "dep:clap"]
+player = ["dep:engine_player"]
+
+[dependencies]
+anyhow = "1"
+bevy_app = { path = "../../../../crates/bevy_app" }
+bevy_asset = { path = "../../../../crates/bevy_asset" }
+bevy_ecs = { path = "../../../../crates/bevy_ecs" }
+bevy_reflect = { path = "../../../../crates/bevy_reflect" }
+bevy_math = { path = "../../../../crates/bevy_math" }
+bevy_sprite = { path = "../../../../crates/bevy_sprite" }
+clap = { version = "4", optional = true }
+engine_sdk = { path = "../../../crates/engine_sdk" }
+engine_player = { path = "../../../crates/engine_player", optional = true }
+engine_runtime = { path = "../../../crates/engine_runtime", optional = true }
+serde_json = "1"
+
+[[bin]]
+name = "plugin_host"
+path = "src/bin/host.rs"
+required-features = ["host"]
+
+[[bin]]
+name = "game_player"
+path = "src/bin/player.rs"
+required-features = ["player"]
+
+[dev-dependencies]
+bevy_remote = { path = "../../../../crates/bevy_remote" }
+engine_assets = { path = "../../../crates/engine_assets" }
+engine_scene = { path = "../../../crates/engine_scene" }
+engine_scripting = { path = "../../../crates/engine_scripting" }
+tempfile = "3"
+
+[[test]]
+name = "project_plugin"
+required-features = ["host", "player"]

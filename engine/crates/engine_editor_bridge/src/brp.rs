@@ -71,6 +71,9 @@ pub fn build_remote_plugin() -> RemotePlugin {
         .with_method_main(METHOD_SCENE_LOAD, handle_scene_load)
         .with_method_main(METHOD_SCENE_SAVE, handle_scene_save)
         .with_method_main(METHOD_WORLD_TREE, handle_world_tree)
+        .with_method_main("engine.extensions.list", |_: In<Option<Value>>, world: &World| {
+            serialize_result(world.resource::<engine_sdk::EditorExtensions>())
+        })
         .with_method_main(METHOD_ENTITY_SPAWN_PRESET, handle_entity_spawn_preset)
         .with_method_main(METHOD_ENTITY_DELETE, handle_entity_delete)
         .with_method_main(METHOD_ENTITY_REPARENT, handle_entity_reparent)

@@ -67,6 +67,8 @@ import { rememberProject } from "./lib/recentProjects";
 import { ViewportPanel } from "./components/ViewportPanel";
 import { ModelWorkspace } from "./components/ModelWorkspace";
 import { ProfilerPanel } from "./components/ProfilerPanel";
+import { ExtensionPanel, InspectorWidgets } from "./components/ExtensionPanel";
+import { EMPTY_EXTENSIONS, isProjectQuery, type EditorExtensions } from "./lib/editorExtensions";
 import { useModelTabs, type ModelTab } from "./lib/modelTabs";
 import { invoke } from "@tauri-apps/api/core";
 
@@ -161,6 +163,7 @@ export function App() {
   const [layout, setLayout] = useState<DockLayoutState>(() => loadSavedLayout());
 
   const [registrySchema, setRegistrySchema] = useState<BrpRegistrySchema | null>(null);
+  const [extensions, setExtensions] = useState(EMPTY_EXTENSIONS);
   const [hierarchy, setHierarchy] = useState<SceneTreeNode[]>([]);
   const [prefabs, setPrefabs] = useState<PrefabFileEntry[]>([]);
   const [assetSnapshot, setAssetSnapshot] = useState<AssetRegistrySnapshot | null>(null);
@@ -459,6 +462,17 @@ export function App() {
       cancelled = true;
     };
   }, [brpClient, ipcState, appendLog]);
+
+  useEffect(() => {
+    let active = true;
+    setExtensions(EMPTY_EXTENSIONS);
+    if (brpClient && ipcState === "connected") {
+      void brpClient.call<EditorExtensions>("engine.extensions.list").then(result => {
+        if (active && result?.tabs && result?.inspectors) setExtensions(result);
+      }).catch(() => { /* Older hosts have no project contributions. */ });
+    }
+    return () => { active = false; };
+  }, [brpClient, ipcState, hostStatus.pid]);
 
   // Poll PIE telemetry lightly while Playing so elapsed time and fixed step counts stay live.
   useEffect(() => {
@@ -1585,7 +1599,10 @@ export function App() {
             />
           </ModelWorkspace>
         }
-        activeBottomTab={activeBottomTab}
+        activeBottomTab={isProjectQuery(activeBottomTab) && !extensions.tabs[activeBottomTab] ? "content" : activeBottomTab}
+        projectTabs={Object.keys(extensions.tabs).filter(isProjectQuery).map(id => ({ id, title: extensions.tabs[id].title }))}
+        projectPanel={isProjectQuery(activeBottomTab) && extensions.tabs[activeBottomTab] && brpClient ?
+          <ExtensionPanel key={`${hostStatus.pid}:${activeBottomTab}`} client={brpClient} method={activeBottomTab} tab={extensions.tabs[activeBottomTab]} /> : null}
         bottomProfiler={<ProfilerPanel key={hostStatus.pid ?? "offline"} client={brpClient} />}
         onChangeBottomTab={setActiveBottomTab}
         consoleBadgeCount={consoleAlertCount}
@@ -1618,6 +1635,7 @@ export function App() {
           />
         }
         right={
+          <InspectorWidgets.Provider value={extensions.inspectors}>
           <InspectorPanel
             selectedNode={selectedNode}
             prefabRootNode={selectedPrefabRootNode}
@@ -1640,6 +1658,7 @@ export function App() {
             }
             onCollapse={() => updateLayout({ ...layout, rightCollapsed: true })}
           />
+          </InspectorWidgets.Provider>
         }
       />
     </div>

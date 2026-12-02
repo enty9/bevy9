@@ -67,7 +67,7 @@ pub struct BuildReport {
     pub scripts_checked: usize,
 }
 
-fn build_player(options: &BuildOptions) -> Result<PathBuf> {
+fn build_player(options: &BuildOptions, root: &Path) -> Result<PathBuf> {
     if let Some(player) = &options.player {
         ensure!(
             options.target.is_none(),
@@ -85,12 +85,21 @@ fn build_player(options: &BuildOptions) -> Result<PathBuf> {
     cmd.current_dir(workspace).args([
         "build",
         "--locked",
-        "-p",
-        "engine_player",
-        "--bin",
-        "engine_player",
         "--message-format=json-render-diagnostics",
     ]);
+    let project_crate = root.join("rust_game/Cargo.toml");
+    let binary = if project_crate.try_exists()? {
+        cmd.arg("--manifest-path").arg(project_crate).args([
+            "--no-default-features",
+            "--features",
+            "player",
+        ]);
+        "game_player"
+    } else {
+        cmd.args(["-p", "engine_player"]);
+        "engine_player"
+    };
+    cmd.arg("--bin").arg(binary);
     if matches!(options.profile, BuildProfile::Release) {
         cmd.arg("--release");
     }
@@ -112,13 +121,13 @@ fn build_player(options: &BuildOptions) -> Result<PathBuf> {
     {
         let msg: serde_json::Value = serde_json::from_slice(line)?;
         if msg["reason"] == "compiler-artifact"
-            && msg["target"]["name"] == "engine_player"
+            && msg["target"]["name"] == binary
             && let Some(path) = msg["executable"].as_str()
         {
             return Ok(path.into());
         }
     }
-    anyhow::bail!("Cargo did not report an engine_player executable")
+    anyhow::bail!("Cargo did not report a {binary} executable")
 }
 
 /// Cooks and packages a game. All work is staged; publication is a single sibling directory
@@ -147,7 +156,7 @@ pub fn export(
     });
     let package = crate::cook::cook(&plan, scratch.path())?;
     progress(BuildProgress::Player);
-    let player = build_player(options)?;
+    let player = build_player(options, &plan.root)?;
     let name = if player
         .extension()
         .is_some_and(|s| s.eq_ignore_ascii_case("exe"))
