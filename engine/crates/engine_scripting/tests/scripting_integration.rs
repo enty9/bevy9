@@ -1091,6 +1091,21 @@ impl AudioBackend for MockAudioBackend {
 }
 
 #[test]
+fn rhai_modulates_the_graph_emitter_on_its_own_entity() {
+    use engine_audio::AudioGraphEmitter;
+    let mut app = build_test_app();
+    let uuid = app.world_mut().resource_mut::<ScriptRuntime>().register_inline_script(
+        "scripts/tone.rhai", r#"fn on_start() { audio.set_graph_param("level", 0.125); }"#,
+    ).unwrap();
+    let target = app.world_mut().spawn((EntityGuid::new(), SceneEntity, AudioGraphEmitter::default(), ScriptComponent::from_uuid(uuid))).id();
+    let other = app.world_mut().spawn(AudioGraphEmitter::default()).id();
+    step_update(&mut app, 0.016);
+    assert!(app.world().resource::<ScriptDiagnostics>().is_empty());
+    assert_eq!(app.world().get::<AudioGraphEmitter>(target).unwrap().parameters["level"], 0.125);
+    assert!(app.world().get::<AudioGraphEmitter>(other).unwrap().parameters.is_empty());
+}
+
+#[test]
 fn audio_world_and_events_apis_work_end_to_end() {
     let dir = TempTestDir::new("audio-world");
     let assets_dir = dir.path.join("assets");

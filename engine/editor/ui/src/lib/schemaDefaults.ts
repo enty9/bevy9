@@ -150,6 +150,25 @@ const CURATED_DEFAULTS: Record<string, unknown> = {
     enabled: true,
     priority: 0,
   },
+  "engine_audio::AudioGraphEmitter": {
+    graph_path: "audio/ambient_synth.agraph.ron",
+    enabled: true,
+    autoplay: true,
+    bus: "Sfx",
+    space: "Global",
+    min_distance: 1.0,
+    max_distance: 100.0,
+    parameters: {},
+  },
+  "engine_audio::ReverbVolume": {
+    half_extents: [4.0, 3.0, 4.0],
+    reverb_send: 0.45,
+    room_size: 0.7,
+    damping: 0.4,
+    low_pass_hz: 12000.0,
+    priority: 0,
+    space: "Scene3D",
+  },
   "engine_physics::RigidBody2D": {
     kind: "Dynamic",
     velocity: [0, 0],
@@ -406,6 +425,12 @@ export function buildDefaultValueForType(
 ): unknown {
   if (typePath in CURATED_DEFAULTS) {
     return structuredClone(CURATED_DEFAULTS[typePath]);
+  }
+  if (typePath.startsWith("engine_audio::") && typePath.endsWith("::AudioGraphEmitter")) {
+    return structuredClone(CURATED_DEFAULTS["engine_audio::AudioGraphEmitter"]);
+  }
+  if (typePath.startsWith("engine_audio::") && typePath.endsWith("::ReverbVolume")) {
+    return structuredClone(CURATED_DEFAULTS["engine_audio::ReverbVolume"]);
   }
   if (depth > 5) {
     return null;

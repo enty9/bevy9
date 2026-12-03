@@ -85,10 +85,12 @@ bevy_window = { path = "../crates/bevy_window" }
 bevy_world_serialization = { path = "../crates/bevy_world_serialization", features = ["serialize"] }
 
 anyhow = "1.0"
+audioadapter-buffers = "5.2"
 base64 = "0.23"
 blake3 = "1.8"
 clap = { version = "4.6", features = ["derive"] }
 crossbeam-channel = "0.5"
+firewheel = { version = "0.15", default-features = false, features = ["cpal", "tracing"] }
 futures-lite = "2.6"
 gltf = { version = "1.4", default-features = false, features = ["names", "utils"] }
 image = { version = "0.25", default-features = false, features = ["png", "bmp", "tga"] }

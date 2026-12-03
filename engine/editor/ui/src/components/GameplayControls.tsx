@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { RotateCcw, SlidersHorizontal, Volume2, VolumeX } from "lucide-react";
+import { AudioWaveform, RotateCcw, SlidersHorizontal, Volume2, VolumeX } from "lucide-react";
 import type { BrpClient } from "../protocol/brpClient";
-import { audioBuses as buses, type Bus, type BusSettings } from "../lib/projectSettings";
+import {
+  audioBackendLabel,
+  audioBuses as buses,
+  type AudioBackendKind,
+  type Bus,
+  type BusSettings,
+} from "../lib/projectSettings";
 
 type InputSource =
   | { Key: string }
@@ -23,7 +29,11 @@ interface Bindings {
   }>;
 }
 
-type Mixer = { available: boolean; buses: Record<Bus, BusSettings> };
+type Mixer = {
+  available: boolean;
+  backend?: AudioBackendKind;
+  buses: Record<Bus, BusSettings>;
+};
 
 function sourceName(source: InputSource): string {
   const entries = Object.entries(source);
@@ -58,12 +68,14 @@ interface GameplayControlsProps {
   client: BrpClient;
   physicsDebug: boolean;
   onTogglePhysicsDebug: (enabled: boolean) => Promise<void>;
+  onOpenAudioGraphEditor?: () => void;
 }
 
 export function GameplayControls({
   client,
   physicsDebug,
   onTogglePhysicsDebug,
+  onOpenAudioGraphEditor,
 }: GameplayControlsProps) {
   const [open, setOpen] = useState(false);
   const [bindings, setBindings] = useState<Bindings | null>(null);
@@ -99,6 +111,7 @@ export function GameplayControls({
             // is only authoritative for the bus it changed.
             return {
               available: updated.available,
+              backend: updated.backend ?? prev.backend,
               buses: { ...prev.buses, [bus]: updated.buses[bus] },
             };
           });
@@ -356,7 +369,40 @@ export function GameplayControls({
           </div>
 
           <div className="gameplay-section">
-            <div className="popover-title">Audio Mixer</div>
+            <div className="gameplay-audio-header">
+              <div className="gameplay-audio-title-group">
+                <div className="popover-title">Audio Mixer</div>
+                {mixer && (
+                  <span
+                    className={`badge ${
+                      (mixer.backend ?? "kira") === "firewheel"
+                        ? "badge-audio"
+                        : ""
+                    }`}
+                    title={`Active audio backend: ${audioBackendLabel(
+                      mixer.backend ?? "kira",
+                    )}`}
+                  >
+                    {audioBackendLabel(mixer.backend ?? "kira")}
+                  </span>
+                )}
+              </div>
+              {onOpenAudioGraphEditor && (
+                <button
+                  type="button"
+                  className="ghost-btn gameplay-agraph-btn"
+                  title="Open the Audio DSP Graph Editor tab"
+                  onClick={() => {
+                    setOpen(false);
+                    setCapture(null);
+                    onOpenAudioGraphEditor();
+                  }}
+                >
+                  <AudioWaveform size={12} />
+                  Audio Graph Editor
+                </button>
+              )}
+            </div>
             {mixer && !mixer.available && (
               <div className="muted">Audio output device unavailable.</div>
             )}

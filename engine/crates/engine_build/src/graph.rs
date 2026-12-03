@@ -281,7 +281,7 @@ impl Catalog {
                 out.insert(asset);
             } else if self.files.contains(path) {
                 out.insert(path.into());
-            } else if field == "prefab_path"
+            } else if matches!(field, "prefab_path" | "graph_path")
                 || matches!(
                     Path::new(path).extension().and_then(|s| s.to_str()),
                     Some(

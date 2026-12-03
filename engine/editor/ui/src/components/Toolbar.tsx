@@ -59,6 +59,7 @@ interface ToolbarProps {
   onPieStop: () => void;
   onSetCameraMode: (mode: ViewportCameraMode) => void;
   onTogglePhysicsDebug: (enabled: boolean) => Promise<void>;
+  onOpenAudioGraphEditor?: () => void;
   onStartHost: () => void;
   onRestartHost: () => void;
   onResetLayout: () => void;
@@ -96,6 +97,7 @@ export function Toolbar({
   onPieStop,
   onSetCameraMode,
   onTogglePhysicsDebug,
+  onOpenAudioGraphEditor,
   onStartHost,
   onRestartHost,
   onResetLayout,
@@ -449,6 +451,7 @@ export function Toolbar({
             client={brpClient}
             physicsDebug={physicsDebug}
             onTogglePhysicsDebug={onTogglePhysicsDebug}
+            onOpenAudioGraphEditor={onOpenAudioGraphEditor}
           />
         )}
         <span className={`badge ${connectionClass}`} title={`Engine Host: ${connectionLabel}`}>

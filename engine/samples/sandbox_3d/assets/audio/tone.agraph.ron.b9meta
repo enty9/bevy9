@@ -1,0 +1,11 @@
+(
+    schema_version: 1,
+    uuid: ("2fc7e5af-271a-481f-95b6-a3bef84c4f8c"),
+    kind: unknown,
+    source_hash: "d03c8f3cf8c3117c3369e45ef88c7593758157572b88adde7738a7530eedd2c4",
+    tags: [],
+    dependencies: [],
+    import_settings: (
+        kind: "generic",
+    ),
+)

@@ -97,6 +97,7 @@ pub fn build_game_with_plugins(
     app.insert_resource(manifest.project.default_mode)
         .insert_resource(AudioMixer::from(manifest.defaults.audio))
         .insert_resource(AudioOptions {
+            backend: manifest.defaults.audio.backend,
             device: !headless,
             gameplay: true,
         })

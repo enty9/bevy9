@@ -1,0 +1,13 @@
+(
+    version: 1,
+    parameters: [(name: "level", default_value: 0.15, min: 0.0, max: 0.25)],
+    nodes: [
+        (id: "level", x: 30.0, y: 80.0, kind: (type: "parameter", name: "level")),
+        (id: "tone", x: 340.0, y: 80.0, kind: (type: "oscillator", waveform: "sine", frequency_hz: 220.0, gain: 0.15)),
+        (id: "out", x: 650.0, y: 80.0, kind: (type: "output", bus: "sfx")),
+    ],
+    edges: [
+        (id: "modulation", from_node: "level", from_pin: "value", to_node: "tone", to_pin: "gain"),
+        (id: "signal", from_node: "tone", from_pin: "out", to_node: "out", to_pin: "in"),
+    ],
+)

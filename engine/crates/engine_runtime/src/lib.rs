@@ -345,6 +345,7 @@ pub fn build_app_with_plugins(
         debug: cli.physics_debug && mode != RuntimeMode::Headless,
     });
     app.insert_resource(AudioOptions {
+        backend: manifest.defaults.audio.backend,
         device: mode != RuntimeMode::Headless && !options.headless_graphics,
         gameplay: mode == RuntimeMode::Window,
     });

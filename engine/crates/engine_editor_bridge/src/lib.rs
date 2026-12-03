@@ -2,6 +2,8 @@
 
 mod tilemaps;
 mod animation_inspection;
+mod audio_graph;
+mod graph_files;
 pub mod brp;
 pub mod config;
 mod gameplay;

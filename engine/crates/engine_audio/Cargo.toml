@@ -1,6 +1,6 @@
 [package]
 name = "engine_audio"
-description = "Kira-backed audio mixer for Bevy9"
+description = "Kira and Firewheel audio mixer and DSP graph for Bevy9"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,16 +10,23 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+audioadapter-buffers.workspace = true
 bevy_app.workspace = true
 bevy_ecs.workspace = true
 bevy_math.workspace = true
 bevy_reflect.workspace = true
+bevy_time.workspace = true
 bevy_transform.workspace = true
+crossbeam-channel.workspace = true
 engine_assets.workspace = true
 engine_core.workspace = true
+engine_physics.workspace = true
+engine_project_settings.workspace = true
 engine_protocol.workspace = true
+firewheel.workspace = true
 kira.workspace = true
 mint = "0.5"
+ron.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 tracing.workspace = true

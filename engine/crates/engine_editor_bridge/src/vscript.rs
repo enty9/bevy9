@@ -3,8 +3,7 @@
 use std::{
     collections::BTreeMap,
     fs,
-    path::{Component, Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    path::{Component, Path},
 };
 
 use bevy_ecs::{system::In, world::World};
@@ -13,7 +12,7 @@ use bevy_remote::{
     error_codes, BrpError, BrpResult, RemotePlugin,
 };
 use engine_assets::AssetRegistry;
-use engine_core::{AssetUuid, ProjectPaths};
+use engine_core::AssetUuid;
 use engine_protocol::{
     VisualDiagnostic, VisualScriptGraph, VscriptCompileParams, VscriptCompileResult,
     VscriptDiagnosticsParams, VscriptDiagnosticsResult, VscriptLoadParams, VscriptLoadResult,
@@ -32,7 +31,7 @@ use engine_scripting::{
 use serde::Serialize;
 use serde_json::Value;
 
-static ATOMIC_TMP_COUNTER: AtomicU64 = AtomicU64::new(1);
+use crate::graph_files::{resolve_assets_dir, resolve_inside_assets_dir, write_file_atomic};
 
 pub(crate) fn register(plugin: RemotePlugin) -> RemotePlugin {
     plugin
@@ -52,16 +51,6 @@ fn invalid_params(message: impl Into<String>) -> BrpError {
         message: message.into(),
         data: None,
     }
-}
-
-fn resolve_assets_dir(world: &World) -> Result<PathBuf, BrpError> {
-    if let Some(registry) = world.get_resource::<AssetRegistry>() {
-        return Ok(registry.assets_dir());
-    }
-    if let Some(paths) = world.get_resource::<ProjectPaths>() {
-        return Ok(paths.assets_dir.clone());
-    }
-    Err(BrpError::resource_not_present("AssetRegistry"))
 }
 
 /// Validates and normalizes a project script path strictly inside `assets/`, requiring `.rhai`.
@@ -125,51 +114,6 @@ fn normalize_script_rel_path(raw: &str) -> Result<String, BrpError> {
 fn companion_graph_rel_path(script_rel_path: &str) -> String {
     let stem_len = script_rel_path.len().saturating_sub(".rhai".len());
     format!("{}.vscript.ron", &script_rel_path[..stem_len])
-}
-
-/// Resolves `rel_path` under `assets_dir` and ensures no existing symlink ancestor escapes `assets_dir`.
-fn resolve_inside_assets_dir(assets_dir: &Path, rel_path: &str) -> Result<PathBuf, BrpError> {
-    let canonical_root = assets_dir
-        .canonicalize()
-        .unwrap_or_else(|_| assets_dir.to_path_buf());
-    let candidate = assets_dir.join(Path::new(rel_path));
-
-    let mut probe = candidate.as_path();
-    while !probe.exists() {
-        let Some(parent) = probe.parent() else {
-            break;
-        };
-        probe = parent;
-    }
-    if probe.exists() {
-        let canonical_probe = probe.canonicalize().map_err(BrpError::internal)?;
-        if !canonical_probe.starts_with(&canonical_root) {
-            return Err(invalid_params(format!(
-                "path '{rel_path}' resolves outside project assets directory"
-            )));
-        }
-    }
-
-    Ok(candidate)
-}
-
-fn write_file_atomic(target: &Path, content: &str) -> Result<(), BrpError> {
-    let parent = target
-        .parent()
-        .ok_or_else(|| BrpError::internal("target path has no parent directory"))?;
-    let file_name = target
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("vscript");
-    let seq = ATOMIC_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let tmp_path = parent.join(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
-
-    fs::write(&tmp_path, content).map_err(BrpError::internal)?;
-    if let Err(err) = fs::rename(&tmp_path, target) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(BrpError::internal(err));
-    }
-    Ok(())
 }
 
 fn compile_with_world(

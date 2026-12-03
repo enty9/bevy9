@@ -1,11 +1,12 @@
 import { useContext, useEffect, useRef, useState, type DragEvent as ReactDragEvent } from "react";
 import { InspectorWidgets } from "./ExtensionPanel";
-import { FileCode2, Plus, RotateCcw, Trash2, X } from "lucide-react";
+import { AudioWaveform, FileCode2, Plus, RotateCcw, Trash2, X } from "lucide-react";
 import {
   clearDraggedAsset,
   isAssetDragActive,
   readDraggedAssetFromEvent,
 } from "../lib/assetDrag";
+import { isAudioGraphPath, isValidAudioParamName } from "../lib/audioGraph";
 import { buildColorValue, extractColorInfo, hexToRgba, rgbaToHex } from "../lib/color";
 import { eulerDegToQuat, quatToEulerDeg } from "../lib/math";
 import {
@@ -401,6 +402,7 @@ interface SchemaFieldProps {
   sceneEntities?: SceneEntityOption[];
   currentEntityGuid?: string;
   onEditVisualScript?: (assetUuid: string) => void;
+  onEditAudioGraph?: (graphPath: string) => void;
   onChange: (next: unknown, immediate?: boolean) => void;
 }
 
@@ -1424,6 +1426,293 @@ function ScriptComponentField({
   );
 }
 
+const AUDIO_BUS_VARIANTS = ["Master", "Sfx", "Music", "Ui", "Voice"] as const;
+const AUDIO_SPACE_VARIANTS = ["Global", "Scene2D", "Scene3D"] as const;
+
+interface AudioGraphEmitterFieldProps {
+  value: unknown;
+  assets: AssetRecord[];
+  onEditAudioGraph?: (graphPath: string) => void;
+  onChange: (next: unknown, immediate?: boolean) => void;
+}
+
+function readAudioParamsMap(raw: unknown): Record<string, number> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return {};
+  }
+  const out: Record<string, number> = {};
+  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof val === "number" && Number.isFinite(val)) {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+function AudioGraphEmitterField({
+  value,
+  assets,
+  onEditAudioGraph,
+  onChange,
+}: AudioGraphEmitterFieldProps) {
+  const [newParamName, setNewParamName] = useState("");
+  const [newParamVal, setNewParamVal] = useState(0.5);
+  const [paramErr, setParamErr] = useState<string | null>(null);
+
+  const obj =
+    value && typeof value === "object" && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : {};
+  const graphPath = typeof obj.graph_path === "string" ? obj.graph_path : "";
+  const enabled = typeof obj.enabled === "boolean" ? obj.enabled : true;
+  const autoplay = typeof obj.autoplay === "boolean" ? obj.autoplay : true;
+  const bus = typeof obj.bus === "string" ? obj.bus : "Sfx";
+  const space = typeof obj.space === "string" ? obj.space : "Global";
+  const minDistance =
+    typeof obj.min_distance === "number" ? obj.min_distance : 1.0;
+  const maxDistance =
+    typeof obj.max_distance === "number" ? obj.max_distance : 100.0;
+  const parameters = readAudioParamsMap(obj.parameters);
+  const paramKeys = Object.keys(parameters).sort();
+
+  const graphAssets = assets.filter((a) => isAudioGraphPath(a.relative_path));
+
+  function emit(patch: Record<string, unknown>, immediate = false) {
+    onChange(
+      {
+        ...obj,
+        graph_path: graphPath,
+        enabled,
+        autoplay,
+        bus,
+        space,
+        min_distance: minDistance,
+        max_distance: maxDistance,
+        parameters,
+        ...patch,
+      },
+      immediate,
+    );
+  }
+
+  function handleAddParam() {
+    const trimmed = newParamName.trim();
+    if (!isValidAudioParamName(trimmed)) {
+      setParamErr("Use letters, digits, '_' starting with a letter or '_'.");
+      return;
+    }
+    if (trimmed in parameters) {
+      setParamErr(`Parameter '${trimmed}' already exists.`);
+      return;
+    }
+    setParamErr(null);
+    emit({ parameters: { ...parameters, [trimmed]: newParamVal } }, true);
+    setNewParamName("");
+  }
+
+  return (
+    <div className="script-component-editor">
+      <div className="prop-row">
+        <span className="prop-label">Enabled</span>
+        <label className="option-toggle">
+          <input
+            type="checkbox"
+            checked={enabled}
+            onChange={(e) => emit({ enabled: e.target.checked }, true)}
+          />
+          <span className="muted">{enabled ? "Active" : "Disabled"}</span>
+        </label>
+      </div>
+
+      <div className="prop-row">
+        <span className="prop-label">Autoplay</span>
+        <label className="option-toggle">
+          <input
+            type="checkbox"
+            checked={autoplay}
+            onChange={(e) => emit({ autoplay: e.target.checked }, true)}
+          />
+          <span className="muted">{autoplay ? "On start" : "Manual"}</span>
+        </label>
+      </div>
+
+      <div className="prop-row">
+        <span className="prop-label">Graph Path</span>
+        <input
+          type="text"
+          className="text-input prop-control"
+          list="inspector-agraph-paths"
+          placeholder="audio/ambient_synth.agraph.ron"
+          value={graphPath}
+          onChange={(e) => emit({ graph_path: e.target.value })}
+        />
+        {graphAssets.length > 0 && (
+          <datalist id="inspector-agraph-paths">
+            {graphAssets.map((a) => (
+              <option key={a.uuid} value={a.relative_path} />
+            ))}
+          </datalist>
+        )}
+      </div>
+
+      {onEditAudioGraph && (
+        <div className="script-graph-action-row">
+          <button
+            type="button"
+            className="primary"
+            title="Open Audio DSP Graph Editor for this emitter"
+            onClick={() =>
+              onEditAudioGraph(
+                graphPath.trim() || "audio/ambient_synth.agraph.ron",
+              )
+            }
+          >
+            <AudioWaveform size={12} />
+            Edit Audio Graph
+          </button>
+        </div>
+      )}
+
+      <div className="prop-row">
+        <span className="prop-label">Bus</span>
+        <select
+          className="select-input prop-control"
+          value={bus}
+          onChange={(e) => emit({ bus: e.target.value }, true)}
+        >
+          {AUDIO_BUS_VARIANTS.map((variant) => (
+            <option key={variant} value={variant}>
+              {variant}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      <div className="prop-row">
+        <span className="prop-label">Space</span>
+        <select
+          className="select-input prop-control"
+          value={space}
+          onChange={(e) => emit({ space: e.target.value }, true)}
+        >
+          {AUDIO_SPACE_VARIANTS.map((variant) => (
+            <option key={variant} value={variant}>
+              {variant}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      <div className="prop-row">
+        <span className="prop-label">Min Distance</span>
+        <NumericInput
+          value={minDistance}
+          step={0.5}
+          min={0}
+          onChange={(next) => emit({ min_distance: next })}
+        />
+      </div>
+
+      <div className="prop-row">
+        <span className="prop-label">Max Distance</span>
+        <NumericInput
+          value={maxDistance}
+          step={1}
+          min={0}
+          onChange={(next) => emit({ max_distance: next })}
+        />
+      </div>
+
+      <div className="script-props-section">
+        <div className="script-props-header">
+          <span className="nested-struct-title">DSP Parameters</span>
+          <span className="muted">{paramKeys.length}</span>
+        </div>
+
+        {paramKeys.length === 0 ? (
+          <div className="muted script-props-empty">
+            No parameter overrides. Add one to modulate graph parameters on this emitter.
+          </div>
+        ) : (
+          <div className="script-props-list">
+            {paramKeys.map((key) => (
+              <div key={key} className="script-prop-card">
+                <div className="script-prop-top">
+                  <span className="script-prop-name truncate" title={key}>
+                    {key}
+                  </span>
+                  <button
+                    type="button"
+                    className="ghost-btn icon-mini"
+                    title={`Remove parameter '${key}'`}
+                    onClick={() => {
+                      const next = { ...parameters };
+                      delete next[key];
+                      emit({ parameters: next }, true);
+                    }}
+                  >
+                    <Trash2 size={11} />
+                  </button>
+                </div>
+                <div className="script-prop-value">
+                  <NumericInput
+                    value={parameters[key]}
+                    step={0.05}
+                    onChange={(nextVal) =>
+                      emit({ parameters: { ...parameters, [key]: nextVal } })
+                    }
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <form
+          className="script-prop-add"
+          onSubmit={(e) => {
+            e.preventDefault();
+            handleAddParam();
+          }}
+        >
+          <input
+            type="text"
+            className="text-input script-prop-add-name"
+            aria-label="New audio graph parameter name"
+            placeholder="Param (e.g. cutoff_hz)"
+            value={newParamName}
+            onChange={(e) => {
+              setNewParamName(e.target.value);
+              if (paramErr) setParamErr(null);
+            }}
+          />
+          <input
+            type="number"
+            step="any"
+            className="num-input"
+            style={{ width: 64, flex: "none" }}
+            aria-label="Initial audio graph parameter value"
+            value={newParamVal}
+            onChange={(e) => {
+              const parsed = Number(e.target.value);
+              if (Number.isFinite(parsed)) setNewParamVal(parsed);
+            }}
+          />
+          <button type="submit" className="primary" disabled={!newParamName.trim()}>
+            <Plus size={12} />
+            Add
+          </button>
+        </form>
+        {paramErr && (
+          <div className="script-prop-error" role="alert">
+            {paramErr}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function SchemaField({
   label,
   typePath,
@@ -1434,6 +1723,7 @@ export function SchemaField({
   sceneEntities,
   currentEntityGuid,
   onEditVisualScript,
+  onEditAudioGraph,
   onChange,
 }: SchemaFieldProps) {
   const widgets = useContext(InspectorWidgets);
@@ -1494,6 +1784,21 @@ export function SchemaField({
   }
   if (typePath === "engine_scripting::component::ScriptProperties") {
     return <ScriptPropertiesField value={value} onChange={onChange} />;
+  }
+
+  // Dedicated AudioGraphEmitter editor with quick Edit Audio Graph action
+  if (
+    typePath.startsWith("engine_audio::") &&
+    typePath.endsWith("::AudioGraphEmitter")
+  ) {
+    return (
+      <AudioGraphEmitterField
+        value={value}
+        assets={assets ?? []}
+        onEditAudioGraph={onEditAudioGraph}
+        onChange={onChange}
+      />
+    );
   }
 
   // 1. Name
@@ -1810,14 +2115,22 @@ export function SchemaField({
     def?.type === "integer"
   ) {
     const numVal = typeof value === "number" ? value : 0;
+    const isReverbVolume =
+      Boolean(parentTypePath?.startsWith("engine_audio::")) &&
+      Boolean(parentTypePath?.endsWith("::ReverbVolume"));
     const isUnitSlider =
       label === "metallic" ||
       label === "perceptual_roughness" ||
       label === "restitution" ||
       (parentTypePath === "engine_audio::AudioEmitter" &&
-        (label === "gain" || label === "gain_variation"));
+        (label === "gain" || label === "gain_variation")) ||
+      (isReverbVolume &&
+        (label === "reverb_send" ||
+          label === "room_size" ||
+          label === "damping"));
     const isPitchSlider =
       parentTypePath === "engine_audio::AudioEmitter" && label === "pitch";
+    const isLowPassSlider = isReverbVolume && label === "low_pass_hz";
     const isNonNegative =
       label === "min_distance" ||
       label === "max_distance" ||
@@ -1828,10 +2141,14 @@ export function SchemaField({
       label === "step_height" ||
       label === "ground_snap";
     const widget = parentTypePath && label ? widgets[parentTypePath]?.[label] : undefined;
-    const sliderMin = widget?.minimum ?? (isPitchSlider ? 0.125 : 0);
-    const sliderMax = widget?.maximum ?? (isPitchSlider ? 4.0 : 1);
-    const sliderStep = widget?.multipleOf ?? (isPitchSlider ? 0.05 : 0.01);
-    const hasSlider = Boolean(widget) || isUnitSlider || isPitchSlider;
+    const sliderMin =
+      widget?.minimum ?? (isLowPassSlider ? 20 : isPitchSlider ? 0.125 : 0);
+    const sliderMax =
+      widget?.maximum ?? (isLowPassSlider ? 20000 : isPitchSlider ? 4.0 : 1);
+    const sliderStep =
+      widget?.multipleOf ?? (isLowPassSlider ? 10 : isPitchSlider ? 0.05 : 0.01);
+    const hasSlider =
+      Boolean(widget) || isUnitSlider || isPitchSlider || isLowPassSlider;
     const step =
       def?.type === "integer" || typePath.startsWith("u") || typePath.startsWith("i")
         ? 1

@@ -137,6 +137,13 @@ cd engine/editor/src-tauri && cargo tauri dev
 
 Для своего проекта скопируйте структуру [rust_game](engine/samples/plugin_demo/rust_game/Cargo.toml) и укажите пути к той же ревизии движка. `build` подключает системы и `AssetLoader` через Bevy `App`, а `register_scene_component` включает тип в сериализацию сцен, префабов и PIE. В `register_editor` можно зарегистрировать запрос `game.*`, вкладку-таблицу по JSON Schema (массив объектов со скалярными столбцами) и числовой виджет инспектора (`minimum`, `maximum`, `multipleOf`). UI получает объявления через `engine.extensions.list`; изменения полей проходят через обычный стек Undo/Redo.
 
+### Визуальный скриптинг и аудиографы
+
+1. В `sandbox_3d` откройте в **Content Browser** скрипт [visual_demo.rhai](engine/samples/sandbox_3d/assets/scripts/visual_demo.rhai). Редактор загрузит соседний `.vscript.ron`. Выберите узел вращения и найдите соответствующую строку в сгенерированном Rhai. **Save & Compile** сохраняет оба файла. Назначьте скрипт через `ScriptComponent` мешу без другого скрипта: в **Play** он должен вращаться вокруг Y.
+2. Откройте [audio/tone.agraph.ron](engine/samples/sandbox_3d/assets/audio/tone.agraph.ron): параметр `level` управляет громкостью синусоиды 220 Гц. Нажмите **Preview** и сравните форму сигнала и RMS при `level = 0` и `0.15`. Это расчёт буфера без звукового устройства: при нулевой громкости RMS должен быть нулём. Новый граф можно создать из **Content Browser**, сохранить и повторно открыть.
+3. Для прослушивания выберите **Project Settings → Audio backend → Firewheel**, сохраните настройки и заново откройте проект. Добавьте на сущность `AudioGraphEmitter`, укажите **Graph Path** `audio/tone.agraph.ron`, включите **Enabled** и **Autoplay**. В **Play** меняйте `level` ползунком графа; **Stop** останавливает тон. Из Rhai на этой же сущности параметр можно задать вызовом `audio.set_graph_param("level", 0.1)`. Старые проекты без `[audio].backend` используют Kira; потоковое воспроизведение клипов доступно через Kira, Firewheel декодирует клипы в память.
+4. Для пространственной проверки выберите у источника `Scene3D`, добавьте `AudioListener` на камеру, а `ReverbVolume` — в область, через которую она проходит. При входе слушателя в объём меняется реверберация; твёрдый коллайдер между слушателем и источником приглушает звук. `Global` подходит для проверки тона без пространственных эффектов источника.
+
 ### Запуск standalone `engine_runtime`
 
 ```bash

@@ -1,5 +1,15 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { audioBuses, loadProjectSettings, renderProfileLabel, renderProfiles, saveProjectSettings, type ProjectSettings } from "../lib/projectSettings";
+import {
+  audioBackendLabel,
+  audioBackends,
+  audioBuses,
+  loadProjectSettings,
+  renderProfileLabel,
+  renderProfiles,
+  saveProjectSettings,
+  type AudioBackendKind,
+  type ProjectSettings,
+} from "../lib/projectSettings";
 import type { ProjectSummary } from "../lib/tauriBridge";
 
 interface Props {
@@ -30,6 +40,9 @@ export function ProjectSettingsDialog({ project, mappings, onClose, onSaved }: P
     if (!initial || saving) return;
     const data = new FormData(event.currentTarget);
     const text = (key: string) => String(data.get(key) ?? "").trim();
+    const backendValue = text("audio.backend");
+    const backend: AudioBackendKind =
+      backendValue === "firewheel" ? "firewheel" : "kira";
     const next: ProjectSettings = {
       project: {
         default_mode: text("mode") as ProjectSettings["project"]["default_mode"],
@@ -38,7 +51,7 @@ export function ProjectSettingsDialog({ project, mappings, onClose, onSaved }: P
       },
       render: { profile: text("profile") as ProjectSettings["render"]["profile"] },
       physics: { memberships: parseInt(text("memberships"), 16), filter: parseInt(text("filter"), 16) },
-      audio: { ...initial.audio },
+      audio: { ...initial.audio, backend },
     };
     for (const bus of audioBuses) {
       next.audio[bus] = {
@@ -92,7 +105,16 @@ export function ProjectSettingsDialog({ project, mappings, onClose, onSaved }: P
             <input className="text-input" name={key} required pattern="[0-9a-fA-F]{1,8}" title="1 to 8 hexadecimal digits"
               defaultValue={initial.physics[key].toString(16).toUpperCase()} />
           </label>)}
-          <h3>Initial audio mixer</h3>
+          <h3>Audio backend &amp; initial mixer</h3>
+          <label>Audio backend
+            <select className="select-input" name="audio.backend" defaultValue={initial.audio.backend ?? "kira"}>
+              {audioBackends.map((backend) => (
+                <option key={backend} value={backend}>
+                  {backend === "firewheel" ? `${audioBackendLabel(backend)} (DSP Graph)` : audioBackendLabel(backend)}
+                </option>
+              ))}
+            </select>
+          </label>
           <table><thead><tr><th>Bus</th><th>Gain (0–1)</th><th>Low-pass (Hz)</th><th>Reverb (0–1)</th></tr></thead>
             <tbody>{audioBuses.map((bus) => <tr key={bus}><th scope="row">{bus}</th>
               {(["gain", "low_pass_hz", "reverb"] as const).map((key) => <td key={key}>

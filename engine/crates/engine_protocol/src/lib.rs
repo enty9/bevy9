@@ -1,6 +1,7 @@
 //! Shared IPC, BRP, viewport input, and binary frame wire types between editor and runtime.
 
 pub mod assets;
+pub mod audio_graph;
 pub mod ipc;
 pub mod pie;
 pub mod rpc;
@@ -17,6 +18,16 @@ pub mod prelude {
             AssetFolderEntry, AssetImportSettings, AssetKind, AssetRecord, AssetRegistrySnapshot,
             AtlasGridSettings, GltfImportSettings, ImageImportSettings, SubAssetInfo,
             TextureFilterMode, TilemapImportSettings,
+        },
+        audio_graph::{
+            AudioBus, AudioGraphEdge, AudioGraphError, AudioGraphLoadParams, AudioGraphLoadResult,
+            AudioGraphNode, AudioGraphNodeKind, AudioGraphParam, AudioGraphPreviewParams,
+            AudioGraphPreviewResult, AudioGraphSaveParams, AudioGraphSaveResult,
+            AudioGraphSetParamParams, AudioGraphSetParamResult, AudioGraphSpec,
+            AudioGraphValidateParams, AudioGraphValidateResult, AudioMathOp, AudioPinKind,
+            AudioPinSpec, OscillatorWaveform, AUDIO_GRAPH_VERSION, METHOD_AUDIO_GRAPH_LOAD,
+            METHOD_AUDIO_GRAPH_PREVIEW, METHOD_AUDIO_GRAPH_SAVE, METHOD_AUDIO_GRAPH_SET_PARAM,
+            METHOD_AUDIO_GRAPH_VALIDATE,
         },
         ipc::{
             ClientIpcMessage, EditorLogEntry, FrameMetrics, HistoryStatePayload, LogLevel,
@@ -711,5 +722,184 @@ mod tests {
         let diag_back: VscriptDiagnosticsResult =
             serde_json::from_str(&serde_json::to_string(&diag_res).unwrap()).unwrap();
         assert_eq!(diag_back, diag_res);
+    }
+
+    #[test]
+    fn audio_graph_protocol_tags_and_payloads_roundtrip() {
+        use std::collections::BTreeMap;
+
+        assert_eq!(METHOD_AUDIO_GRAPH_LOAD, "engine.audio_graph.load");
+        assert_eq!(METHOD_AUDIO_GRAPH_VALIDATE, "engine.audio_graph.validate");
+        assert_eq!(METHOD_AUDIO_GRAPH_SAVE, "engine.audio_graph.save");
+        assert_eq!(METHOD_AUDIO_GRAPH_PREVIEW, "engine.audio_graph.preview");
+        assert_eq!(METHOD_AUDIO_GRAPH_SET_PARAM, "engine.audio_graph.set_param");
+
+        let clip_uuid = AssetUuid::new();
+        let tagged_cases: Vec<(&str, AudioGraphNodeKind)> = vec![
+            (
+                "oscillator",
+                AudioGraphNodeKind::Oscillator {
+                    waveform: OscillatorWaveform::Triangle,
+                    frequency_hz: 440.0,
+                    gain: 0.5,
+                },
+            ),
+            (
+                "noise",
+                AudioGraphNodeKind::Noise {
+                    gain: 0.2,
+                    seed: 42,
+                },
+            ),
+            (
+                "clip_player",
+                AudioGraphNodeKind::ClipPlayer {
+                    clip: Some(clip_uuid),
+                    gain: 0.8,
+                    pitch: 1.1,
+                    looping: true,
+                },
+            ),
+            (
+                "parameter",
+                AudioGraphNodeKind::Parameter {
+                    name: "intensity".into(),
+                },
+            ),
+            (
+                "randomizer",
+                AudioGraphNodeKind::Randomizer {
+                    min: 0.2,
+                    max: 0.9,
+                    seed: 7,
+                },
+            ),
+            (
+                "math",
+                AudioGraphNodeKind::Math {
+                    op: AudioMathOp::Map,
+                    a: 0.5,
+                    b: 1000.0,
+                },
+            ),
+            ("gain", AudioGraphNodeKind::Gain { gain: 0.75 }),
+            (
+                "mixer",
+                AudioGraphNodeKind::Mixer {
+                    gain_a: 0.6,
+                    gain_b: 0.4,
+                },
+            ),
+            (
+                "low_pass",
+                AudioGraphNodeKind::LowPass {
+                    cutoff_hz: 1200.0,
+                    q: 0.707,
+                },
+            ),
+            (
+                "high_pass",
+                AudioGraphNodeKind::HighPass {
+                    cutoff_hz: 180.0,
+                    q: 0.8,
+                },
+            ),
+            (
+                "delay",
+                AudioGraphNodeKind::Delay {
+                    delay_ms: 150.0,
+                    feedback: 0.4,
+                    mix: 0.3,
+                },
+            ),
+            (
+                "reverb",
+                AudioGraphNodeKind::Reverb {
+                    room_size: 0.7,
+                    damping: 0.4,
+                    mix: 0.35,
+                },
+            ),
+            (
+                "output",
+                AudioGraphNodeKind::Output {
+                    bus: AudioBus::Music,
+                },
+            ),
+        ];
+
+        assert_eq!(tagged_cases.len(), 13);
+        for (expected_tag, kind) in tagged_cases {
+            let val = serde_json::to_value(&kind).expect("serialize AudioGraphNodeKind");
+            assert_eq!(
+                val.get("type").and_then(|v| v.as_str()),
+                Some(expected_tag),
+                "unexpected wire tag for {kind:?}"
+            );
+            let back: AudioGraphNodeKind =
+                serde_json::from_value(val).expect("deserialize AudioGraphNodeKind");
+            assert_eq!(back, kind);
+        }
+
+        let graph = AudioGraphSpec::starter();
+        let load_res = AudioGraphLoadResult {
+            path: "audio/ambient_synth.agraph.ron".into(),
+            exists: true,
+            graph: graph.clone(),
+            errors: vec![],
+        };
+        let load_back: AudioGraphLoadResult =
+            serde_json::from_str(&serde_json::to_string(&load_res).unwrap()).unwrap();
+        assert_eq!(load_back, load_res);
+
+        let val_res = AudioGraphValidateResult {
+            ok: false,
+            errors: vec![AudioGraphError {
+                node_id: Some("osc_1".into()),
+                message: "cycle detected".into(),
+            }],
+        };
+        let val_back: AudioGraphValidateResult =
+            serde_json::from_str(&serde_json::to_string(&val_res).unwrap()).unwrap();
+        assert_eq!(val_back, val_res);
+
+        let save_res = AudioGraphSaveResult {
+            saved: true,
+            path: "audio/ambient_synth.agraph.ron".into(),
+            errors: vec![],
+        };
+        let save_back: AudioGraphSaveResult =
+            serde_json::from_str(&serde_json::to_string(&save_res).unwrap()).unwrap();
+        assert_eq!(save_back, save_res);
+
+        let preview_params = AudioGraphPreviewParams {
+            graph: graph.clone(),
+            parameters: BTreeMap::from([("cutoff".into(), 900.0)]),
+            duration_secs: Some(0.5),
+        };
+        let preview_params_back: AudioGraphPreviewParams =
+            serde_json::from_str(&serde_json::to_string(&preview_params).unwrap()).unwrap();
+        assert_eq!(preview_params_back, preview_params);
+
+        let preview_res = AudioGraphPreviewResult {
+            ok: true,
+            peak_l: 0.42,
+            peak_r: 0.41,
+            rms: 0.18,
+            waveform: vec![0.0, 0.25, -0.25, 0.0],
+            errors: vec![],
+        };
+        let preview_back: AudioGraphPreviewResult =
+            serde_json::from_str(&serde_json::to_string(&preview_res).unwrap()).unwrap();
+        assert_eq!(preview_back, preview_res);
+
+        let set_param = AudioGraphSetParamParams {
+            guid: Some(EntityGuid::new()),
+            name: "cutoff".into(),
+            value: 650.0,
+        };
+        let set_param_back: AudioGraphSetParamParams =
+            serde_json::from_str(&serde_json::to_string(&set_param).unwrap()).unwrap();
+        assert_eq!(set_param_back, set_param);
     }
 }

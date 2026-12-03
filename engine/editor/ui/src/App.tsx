@@ -32,6 +32,7 @@ import { EditorIpcClient, type IpcConnectionState } from "./protocol/ipcClient";
 import type {
   AssetRecord,
   AssetRegistrySnapshot,
+  AudioGraphSaveResult,
   BrpRegistrySchema,
   DecodedViewportFrame,
   EntityPresetKind,
@@ -68,6 +69,8 @@ import { rememberProject } from "./lib/recentProjects";
 import { ViewportPanel } from "./components/ViewportPanel";
 import { ModelWorkspace } from "./components/ModelWorkspace";
 import { VisualScriptEditor, type VisualScriptTabState } from "./components/VisualScriptEditor";
+import { AudioGraphEditor, type AudioGraphTabState } from "./components/AudioGraphEditor";
+import { isAudioGraphPath } from "./lib/audioGraph";
 import { ProfilerPanel } from "./components/ProfilerPanel";
 import { ExtensionPanel, InspectorWidgets } from "./components/ExtensionPanel";
 import { EMPTY_EXTENSIONS, isProjectQuery, type EditorExtensions } from "./lib/editorExtensions";
@@ -164,6 +167,15 @@ interface VisualScriptTab {
   errorCount: number;
 }
 
+interface AudioGraphTab {
+  id: string;
+  initialGraphPath: string;
+  graphPath: string;
+  isNew: boolean;
+  dirty: boolean;
+  errorCount: number;
+}
+
 export function App() {
   const [samples, setSamples] = useState<ProjectSummary[]>([]);
   const [hubOpen, setHubOpen] = useState(isRunningInTauri);
@@ -213,11 +225,17 @@ export function App() {
   const [activeScriptTabId, setActiveScriptTabId] = useState<string | null>(null);
   const nextScriptTabSeqRef = useRef(1);
 
+  const [audioGraphTabs, setAudioGraphTabs] = useState<AudioGraphTab[]>([]);
+  const audioGraphTabsRef = useRef(audioGraphTabs);
+  audioGraphTabsRef.current = audioGraphTabs;
+  const [activeAudioGraphTabId, setActiveAudioGraphTabId] = useState<string | null>(null);
+  const nextAudioGraphTabSeqRef = useRef(1);
+
   useEffect(() => {
-    if (activeScriptTabId !== null) {
+    if (activeScriptTabId !== null || activeAudioGraphTabId !== null) {
       models.hideAll();
     }
-  }, [activeScriptTabId, models.hideAll]);
+  }, [activeScriptTabId, activeAudioGraphTabId, models.hideAll]);
 
   useEffect(() => subscribeNativeDialogOpen(setNativeDialogOpen), []);
 
@@ -554,6 +572,7 @@ export function App() {
         throw new Error(`Created ${path}, but it has not been indexed yet`);
       }
       setActiveScriptTabId(null);
+      setActiveAudioGraphTabId(null);
       await models.open(asset);
       return asset.uuid;
     },
@@ -563,6 +582,7 @@ export function App() {
   const handleOpenModel = useCallback(
     async (asset: AssetRecord) => {
       setActiveScriptTabId(null);
+      setActiveAudioGraphTabId(null);
       await models.open(asset);
     },
     [models.open],
@@ -572,6 +592,7 @@ export function App() {
     (opts: { scriptPath: string; assetUuid: string | null; isNew: boolean }) => {
       models.setActive(null);
       models.hideAll();
+      setActiveAudioGraphTabId(null);
       const existing = scriptTabsRef.current.find(
         (tab) =>
           (opts.assetUuid && tab.assetUuid === opts.assetUuid) ||
@@ -640,6 +661,7 @@ export function App() {
       if (id !== null) {
         models.setActive(null);
         models.hideAll();
+        setActiveAudioGraphTabId(null);
       }
       setActiveScriptTabId(id);
     },
@@ -650,6 +672,144 @@ export function App() {
     setScriptTabs((prev) => prev.filter((tab) => tab.id !== id));
     setActiveScriptTabId((prev) => (prev === id ? null : prev));
   }, []);
+
+  const openAudioGraph = useCallback(
+    (opts: { graphPath: string; isNew: boolean }) => {
+      models.setActive(null);
+      models.hideAll();
+      setActiveScriptTabId(null);
+      const existing = audioGraphTabsRef.current.find(
+        (tab) => tab.graphPath === opts.graphPath,
+      );
+      if (existing) {
+        setActiveAudioGraphTabId(existing.id);
+        return;
+      }
+      const id = `agraph-${nextAudioGraphTabSeqRef.current++}`;
+      const nextTab: AudioGraphTab = {
+        id,
+        initialGraphPath: opts.graphPath,
+        graphPath: opts.graphPath,
+        isNew: opts.isNew,
+        dirty: opts.isNew,
+        errorCount: 0,
+      };
+      setAudioGraphTabs((prev) => [...prev, nextTab]);
+      setActiveAudioGraphTabId(id);
+    },
+    [models.setActive, models.hideAll],
+  );
+
+  const handleCreateAudioGraph = useCallback(
+    (graphPath: string) => {
+      const existingAsset = assetSnapshot?.assets.find(
+        (a) => a.relative_path === graphPath,
+      );
+      openAudioGraph({
+        graphPath,
+        isNew: !existingAsset,
+      });
+    },
+    [assetSnapshot, openAudioGraph],
+  );
+
+  const handleEditAudioGraphPath = useCallback(
+    (graphPath: string) => {
+      const normalized = graphPath.trim() || "audio/ambient_synth.agraph.ron";
+      openAudioGraph({
+        graphPath: normalized,
+        isNew: false,
+      });
+    },
+    [openAudioGraph],
+  );
+
+  const handleOpenDefaultAudioGraph = useCallback(() => {
+    if (audioGraphTabsRef.current.length > 0) {
+      const last = audioGraphTabsRef.current[audioGraphTabsRef.current.length - 1];
+      models.setActive(null);
+      models.hideAll();
+      setActiveScriptTabId(null);
+      setActiveAudioGraphTabId(last.id);
+      return;
+    }
+    const existing = assetSnapshot?.assets.find((a) =>
+      isAudioGraphPath(a.relative_path),
+    );
+    openAudioGraph({
+      graphPath: existing?.relative_path ?? "audio/ambient_synth.agraph.ron",
+      isNew: false,
+    });
+  }, [assetSnapshot, models.setActive, models.hideAll, openAudioGraph]);
+
+  const handleSelectAudioGraphTab = useCallback(
+    (id: string | null) => {
+      if (id !== null) {
+        models.setActive(null);
+        models.hideAll();
+        setActiveScriptTabId(null);
+      }
+      setActiveAudioGraphTabId(id);
+    },
+    [models.setActive, models.hideAll],
+  );
+
+  const handleCloseAudioGraphTab = useCallback((id: string) => {
+    setAudioGraphTabs((prev) => prev.filter((tab) => tab.id !== id));
+    setActiveAudioGraphTabId((prev) => (prev === id ? null : prev));
+  }, []);
+
+  const handleAudioGraphTabStateChange = useCallback(
+    (id: string, state: AudioGraphTabState) => {
+      setAudioGraphTabs((prev) => {
+        let changed = false;
+        const next = prev.map((tab) => {
+          if (tab.id !== id) return tab;
+          if (
+            tab.dirty === state.dirty &&
+            tab.errorCount === state.errorCount &&
+            tab.graphPath === state.graphPath
+          ) {
+            return tab;
+          }
+          changed = true;
+          return {
+            ...tab,
+            dirty: state.dirty,
+            errorCount: state.errorCount,
+            graphPath: state.graphPath,
+          };
+        });
+        return changed ? next : prev;
+      });
+    },
+    [],
+  );
+
+  const handleAudioGraphSaved = useCallback(
+    async (id: string, res: AudioGraphSaveResult) => {
+      setAudioGraphTabs((prev) =>
+        prev.map((tab) =>
+          tab.id === id
+            ? {
+                ...tab,
+                isNew: false,
+                dirty: false,
+                graphPath: res.path || tab.graphPath,
+              }
+            : tab,
+        ),
+      );
+      await refreshAssets();
+      appendLog({
+        timestamp_ms: Date.now(),
+        level: "info",
+        target: "audio_graph",
+        message: `Saved audio DSP graph '${res.path}'`,
+      });
+    },
+    [refreshAssets, appendLog],
+  );
 
   const handleScriptTabStateChange = useCallback(
     (id: string, state: VisualScriptTabState) => {
@@ -781,6 +941,7 @@ export function App() {
       }
       models.setActive(null);
       setActiveScriptTabId(null);
+      setActiveAudioGraphTabId(null);
       try {
         const res = await brpClient.spawnAssetInViewport(
           asset.uuid,
@@ -818,6 +979,7 @@ export function App() {
     setBannerError(null);
     models.setActive(null);
     setActiveScriptTabId(null);
+    setActiveAudioGraphTabId(null);
     try {
       const next = await brpClient.piePlay();
       setPieState(next);
@@ -858,6 +1020,7 @@ export function App() {
     setBannerError(null);
     models.setActive(null);
     setActiveScriptTabId(null);
+    setActiveAudioGraphTabId(null);
     try {
       const next = await brpClient.pieStep({ steps: 1 });
       setPieState(next);
@@ -920,6 +1083,10 @@ export function App() {
       setBannerError("Save or close unsaved visual script tabs before switching projects.");
       return;
     }
+    if (audioGraphTabs.some((t) => t.dirty) && projectDir !== hostStatus.project_dir) {
+      setBannerError("Save or close unsaved audio graph tabs before switching projects.");
+      return;
+    }
     if (hostStatus.state === "running" && sceneDirty) {
       setBannerError("Save the current scene before switching projects.");
       return;
@@ -932,6 +1099,8 @@ export function App() {
       setPieState(DEFAULT_PIE_STATE);
       setScriptTabs([]);
       setActiveScriptTabId(null);
+      setAudioGraphTabs([]);
+      setActiveAudioGraphTabId(null);
       setSelection([]);
       setHierarchy([]);
       setAssetSnapshot(null);
@@ -948,7 +1117,7 @@ export function App() {
     } finally {
       setBusy(false);
     }
-  }, [models.tabs.length, scriptTabs, hostStatus.project_dir, hostStatus.state, sceneDirty, brpClient]);
+  }, [models.tabs.length, scriptTabs, audioGraphTabs, hostStatus.project_dir, hostStatus.state, sceneDirty, brpClient]);
 
   const handleNewScene = useCallback(
     async (name: string, worldMode: WorldMode) => {
@@ -961,6 +1130,7 @@ export function App() {
       }
       models.setActive(null);
       setActiveScriptTabId(null);
+      setActiveAudioGraphTabId(null);
       setBusy(true);
       setBannerError(null);
       try {
@@ -995,6 +1165,7 @@ export function App() {
       }
       models.setActive(null);
       setActiveScriptTabId(null);
+      setActiveAudioGraphTabId(null);
       setBusy(true);
       setBannerError(null);
       try {
@@ -1477,7 +1648,7 @@ export function App() {
         }
       }
 
-      if (activeScriptTabId !== null) {
+      if (activeScriptTabId !== null || activeAudioGraphTabId !== null) {
         return;
       }
 
@@ -1553,6 +1724,7 @@ export function App() {
   }, [
     models.active,
     activeScriptTabId,
+    activeAudioGraphTabId,
     hubOpen,
     projectDialog,
     busy,
@@ -1642,6 +1814,11 @@ export function App() {
     [scriptTabs],
   );
 
+  const openAudioGraphPaths = useMemo(
+    () => audioGraphTabs.map((t) => t.graphPath),
+    [audioGraphTabs],
+  );
+
   if (hubOpen) {
     return <ProjectHub samples={samples} busy={busy || bootstrapping} error={bannerError}
       onOpen={handleStartForProject} onBack={activeProject ? () => setHubOpen(false) : undefined} />;
@@ -1681,6 +1858,7 @@ export function App() {
         onPieStop={() => void handlePieStop()}
         onSetCameraMode={handleSetCameraMode}
         onTogglePhysicsDebug={handleTogglePhysicsDebug}
+        onOpenAudioGraphEditor={brpClient ? handleOpenDefaultAudioGraph : undefined}
         onStartHost={() =>
           activeProject && void handleStartForProject(activeProject.root_dir)
         }
@@ -1750,11 +1928,20 @@ export function App() {
             active={models.active}
             scriptTabs={scriptTabs}
             activeScriptTabId={activeScriptTabId}
-            occluded={nativeDialogOpen || projectDialog !== null || activeScriptTabId !== null}
+            audioGraphTabs={audioGraphTabs}
+            activeAudioGraphTabId={activeAudioGraphTabId}
+            occluded={
+              nativeDialogOpen ||
+              projectDialog !== null ||
+              activeScriptTabId !== null ||
+              activeAudioGraphTabId !== null
+            }
             select={models.setActive}
             close={models.close}
             selectScriptTab={handleSelectScriptTab}
             closeScriptTab={handleCloseScriptTab}
+            selectAudioGraphTab={handleSelectAudioGraphTab}
+            closeAudioGraphTab={handleCloseAudioGraphTab}
             onModelSaved={handleModelSaved}
             scriptContent={scriptTabs.map((tab) => (
               <VisualScriptEditor
@@ -1770,6 +1957,21 @@ export function App() {
                 onStateChange={(state) => handleScriptTabStateChange(tab.id, state)}
                 onSaved={handleVisualScriptSaved}
                 onClose={() => handleCloseScriptTab(tab.id)}
+              />
+            ))}
+            audioGraphContent={audioGraphTabs.map((tab) => (
+              <AudioGraphEditor
+                key={tab.id}
+                active={tab.id === activeAudioGraphTabId}
+                occluded={nativeDialogOpen || projectDialog !== null}
+                brpClient={brpClient}
+                initialGraphPath={tab.initialGraphPath}
+                isNewGraph={tab.isNew}
+                pieActive={pieActive}
+                assets={assetSnapshot?.assets ?? []}
+                onStateChange={(state) => handleAudioGraphTabStateChange(tab.id, state)}
+                onSaved={(res) => handleAudioGraphSaved(tab.id, res)}
+                onClose={() => handleCloseAudioGraphTab(tab.id)}
               />
             ))}
           >
@@ -1817,6 +2019,9 @@ export function App() {
             onCreateVisualScript={brpClient ? handleCreateVisualScript : undefined}
             onEditVisualScript={brpClient ? handleEditVisualScriptAsset : undefined}
             openScriptIds={openScriptIds}
+            onCreateAudioGraph={brpClient ? handleCreateAudioGraph : undefined}
+            onEditAudioGraph={brpClient ? handleEditAudioGraphPath : undefined}
+            openAudioGraphPaths={openAudioGraphPaths}
             snapshot={assetSnapshot}
             currentFolder={activeAssetFolder}
             onChangeFolder={setActiveAssetFolder}
@@ -1862,6 +2067,7 @@ export function App() {
               void handleRevertPrefabComponent(node, typePath)
             }
             onEditVisualScript={brpClient ? handleEditVisualScriptUuid : undefined}
+            onEditAudioGraph={brpClient ? handleEditAudioGraphPath : undefined}
             onCollapse={() => updateLayout({ ...layout, rightCollapsed: true })}
           />
           </InspectorWidgets.Provider>

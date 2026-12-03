@@ -102,7 +102,7 @@ pub fn build_remote_plugin() -> RemotePlugin {
         .with_method_main(METHOD_ASSET_SPAWN_IN_VIEWPORT, handle_asset_spawn_in_viewport)
         .with_method_main(METHOD_ASSET_RESCAN, handle_asset_rescan);
     let remote = crate::gameplay::register(crate::tilemaps::register(remote));
-    let remote = crate::vscript::register(remote);
+    let remote = crate::audio_graph::register(crate::vscript::register(remote));
     crate::pie::register(remote)
 }
 

@@ -8,6 +8,16 @@ import type {
   AssetRegistrySnapshot,
   AssetSpawnInViewportResult,
   AssetThumbnailResult,
+  AudioGraphLoadParams,
+  AudioGraphLoadResult,
+  AudioGraphPreviewParams,
+  AudioGraphPreviewResult,
+  AudioGraphSaveParams,
+  AudioGraphSaveResult,
+  AudioGraphSetParamParams,
+  AudioGraphSetParamResult,
+  AudioGraphValidateParams,
+  AudioGraphValidateResult,
   BrpGetComponentsResponse,
   BrpRegistrySchema,
   ComponentMutationResult,
@@ -366,5 +376,31 @@ export class BrpClient {
     params: VScriptDiagnosticsParams = {},
   ): Promise<VScriptDiagnosticsResult> {
     return this.call<VScriptDiagnosticsResult>("engine.vscript.diagnostics", params);
+  }
+
+  audioGraphLoad(params: AudioGraphLoadParams): Promise<AudioGraphLoadResult> {
+    return this.call<AudioGraphLoadResult>("engine.audio_graph.load", params);
+  }
+
+  audioGraphValidate(
+    params: AudioGraphValidateParams,
+  ): Promise<AudioGraphValidateResult> {
+    return this.call<AudioGraphValidateResult>("engine.audio_graph.validate", params);
+  }
+
+  audioGraphSave(params: AudioGraphSaveParams): Promise<AudioGraphSaveResult> {
+    return this.call<AudioGraphSaveResult>("engine.audio_graph.save", params);
+  }
+
+  audioGraphPreview(
+    params: AudioGraphPreviewParams,
+  ): Promise<AudioGraphPreviewResult> {
+    return this.call<AudioGraphPreviewResult>("engine.audio_graph.preview", params);
+  }
+
+  audioGraphSetParam(
+    params: AudioGraphSetParamParams,
+  ): Promise<AudioGraphSetParamResult> {
+    return this.call<AudioGraphSetParamResult>("engine.audio_graph.set_param", params);
   }
 }

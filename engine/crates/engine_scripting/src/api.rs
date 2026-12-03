@@ -11,7 +11,8 @@ use bevy_math::{EulerRot, Quat, Vec2, Vec3};
 use bevy_transform::components::{GlobalTransform, Transform};
 use engine_assets::AssetRegistry;
 use engine_audio::{
-    resolve_clip, AudioBus, AudioEmitter, AudioEngine, AudioSpace, PlaySound, SpatialSound, VoiceId,
+    resolve_clip, AudioBus, AudioEmitter, AudioEngine, AudioGraphEmitter, AudioSpace, PlaySound,
+    SpatialSound, VoiceId,
 };
 use engine_core::{AssetUuid, EntityGuid, EntityGuidMap, ProjectPaths};
 use engine_input::{ActionSample, ActionState, FixedActionState};
@@ -134,6 +135,15 @@ pub enum ScriptCommand {
     PlayAudioEmitter {
         /// Entity carrying [`AudioEmitter`].
         entity: Entity,
+    },
+    /// Modulates a live DSP parameter on the [`AudioGraphEmitter`] attached to `entity`.
+    SetAudioGraphParam {
+        /// Entity carrying [`AudioGraphEmitter`].
+        entity: Entity,
+        /// DSP parameter name.
+        name: String,
+        /// Scalar parameter value.
+        value: f32,
     },
     /// Switches the 2D `SpriteAnimation` clip state on `entity`.
     PlaySpriteAnimation {
@@ -1564,6 +1574,67 @@ fn register_audio_api(engine: &mut Engine) {
             Ok(())
         },
     );
+    engine.register_fn(
+        "set_graph_param",
+        |h: &mut ScriptAudioHandle,
+         name: ImmutableString,
+         value: f64|
+         -> Result<(), Box<EvalAltResult>> {
+            let mut state = h.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let entity = state
+                .active_entity
+                .ok_or_else(|| rhai_err("no active script entity"))?;
+            let val = value as f32;
+            if !val.is_finite() {
+                return Err(rhai_err("audio.set_graph_param value must be finite"));
+            }
+            state.commands.push(ScriptCommand::SetAudioGraphParam {
+                entity,
+                name: name.into_owned(),
+                value: val,
+            });
+            Ok(())
+        },
+    );
+    engine.register_fn(
+        "set_graph_param",
+        |h: &mut ScriptAudioHandle,
+         name: ImmutableString,
+         value: i64|
+         -> Result<(), Box<EvalAltResult>> {
+            let mut state = h.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let entity = state
+                .active_entity
+                .ok_or_else(|| rhai_err("no active script entity"))?;
+            state.commands.push(ScriptCommand::SetAudioGraphParam {
+                entity,
+                name: name.into_owned(),
+                value: value as f32,
+            });
+            Ok(())
+        },
+    );
+    engine.register_fn(
+        "set_graph_param_on",
+        |h: &mut ScriptAudioHandle,
+         entity_bits: i64,
+         name: ImmutableString,
+         value: f64|
+         -> Result<(), Box<EvalAltResult>> {
+            let entity = parse_entity_bits(entity_bits)?;
+            let val = value as f32;
+            if !val.is_finite() {
+                return Err(rhai_err("audio.set_graph_param_on value must be finite"));
+            }
+            let mut state = h.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.commands.push(ScriptCommand::SetAudioGraphParam {
+                entity,
+                name: name.into_owned(),
+                value: val,
+            });
+            Ok(())
+        },
+    );
 }
 
 fn register_animation_api(engine: &mut Engine) {
@@ -2375,6 +2446,34 @@ pub fn flush_script_commands(
                             err,
                         );
                     }
+                }
+            }
+            ScriptCommand::SetAudioGraphParam {
+                entity,
+                name,
+                value,
+            } => {
+                if !value.is_finite() {
+                    emit_runtime_command_diagnostic(
+                        world,
+                        source_file,
+                        entity_ctx,
+                        hook_name,
+                        format!("audio.set_graph_param('{name}') requires a finite value"),
+                    );
+                    continue;
+                }
+                if let Some(mut emitter) = world.get_mut::<AudioGraphEmitter>(entity) {
+                    emitter.parameters.insert(name, value);
+                } else {
+                    emit_runtime_command_diagnostic(
+                        world,
+                        source_file,
+                        entity_ctx,
+                        hook_name,
+                        format!("entity {entity:?} has no AudioGraphEmitter component"),
+                    );
+                    continue;
                 }
             }
             ScriptCommand::PlaySpriteAnimation { entity, state } => {

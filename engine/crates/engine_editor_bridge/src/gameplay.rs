@@ -14,7 +14,9 @@ use bevy_remote::{builtin_methods::parse_some, error_codes, BrpError, BrpResult,
 use bevy_settings::SaveSettingsSync;
 use bevy_transform::components::GlobalTransform;
 use engine_assets::AssetRegistry;
-use engine_audio::{resolve_clip, AudioBus, AudioEmitter, AudioEngine, AudioMixer, BusSettings};
+use engine_audio::{
+    resolve_clip, AudioBus, AudioEmitter, AudioEngine, AudioMixer, AudioOptions, BusSettings,
+};
 use engine_core::{AssetUuid, EntityGuid, EntityGuidMap};
 use engine_input::{
     ActionState, InputContexts, InputDomain, InputMappingAsset, InputOverrides, InputSource,
@@ -182,10 +184,17 @@ fn debug(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
 
 fn mixer(In(_): In<Option<Value>>, world: &mut World) -> BrpResult {
     let mixer = world.get_resource::<AudioMixer>().ok_or_else(unavailable)?;
-    let available = world
-        .get_resource::<AudioEngine>()
-        .is_some_and(AudioEngine::available);
-    Ok(json!({"available": available, "buses": mixer}))
+    let audio = world.get_resource::<AudioEngine>();
+    let available = audio.is_some_and(AudioEngine::available);
+    let backend = audio
+        .map(AudioEngine::backend_kind)
+        .or_else(|| world.get_resource::<AudioOptions>().map(|opts| opts.backend))
+        .unwrap_or_default();
+    Ok(json!({
+        "available": available,
+        "backend": backend,
+        "buses": mixer,
+    }))
 }
 
 #[derive(Deserialize)]

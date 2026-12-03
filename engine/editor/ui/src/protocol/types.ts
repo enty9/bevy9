@@ -1,3 +1,4 @@
+import type { AudioGraphError, AudioGraphSpec } from "../lib/audioGraph";
 import type { VisualDiagnostic, VisualScriptGraph } from "../lib/visualScript";
 
 export const PROTOCOL_VERSION = 1;
@@ -533,4 +534,60 @@ export interface VScriptDiagnosticsParams {
 
 export interface VScriptDiagnosticsResult {
   diagnostics: VisualDiagnostic[];
+}
+
+export interface AudioGraphLoadParams {
+  path: string;
+}
+
+export interface AudioGraphLoadResult {
+  path: string;
+  exists: boolean;
+  graph: AudioGraphSpec;
+  errors: AudioGraphError[];
+}
+
+export interface AudioGraphValidateParams {
+  graph: AudioGraphSpec;
+}
+
+export interface AudioGraphValidateResult {
+  ok: boolean;
+  errors: AudioGraphError[];
+}
+
+export interface AudioGraphSaveParams {
+  path: string;
+  graph: AudioGraphSpec;
+}
+
+export interface AudioGraphSaveResult {
+  saved: boolean;
+  path: string;
+  errors: AudioGraphError[];
+}
+
+export interface AudioGraphPreviewParams {
+  graph: AudioGraphSpec;
+  parameters?: Record<string, number>;
+  duration_secs?: number;
+}
+
+export interface AudioGraphPreviewResult {
+  ok: boolean;
+  peak_l: number;
+  peak_r: number;
+  rms: number;
+  waveform: number[];
+  errors: AudioGraphError[];
+}
+
+export interface AudioGraphSetParamParams {
+  guid?: string;
+  name: string;
+  value: number;
+}
+
+export interface AudioGraphSetParamResult {
+  ok: boolean;
 }

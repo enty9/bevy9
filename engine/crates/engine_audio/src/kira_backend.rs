@@ -52,11 +52,19 @@ impl Playback {
             Self::Streaming(voice) => voice.stop(tween()),
         }
     }
+
+    fn set_volume(&mut self, volume: Decibels) {
+        match self {
+            Self::Static(voice) => voice.set_volume(volume, tween()),
+            Self::Streaming(voice) => voice.set_volume(volume, tween()),
+        }
+    }
 }
 
 struct Voice {
     playback: Playback,
     spatial: Option<(SpatialTrackHandle, AudioSpace)>,
+    base_gain: f32,
 }
 
 /// Mixer backed by Kira. `B` can be Kira's mock backend for tests without an audio device.
@@ -164,7 +172,8 @@ impl<B: Backend + Send + Sync + 'static> AudioBackend for KiraAudioBackend<B> {
                 None
             };
         let route = self.buses.get_mut(&sound.bus);
-        let volume = gain_db(sane(sound.gain, 1., 0., 1.));
+        let base_gain = sane(sound.gain, 1., 0., 1.);
+        let volume = gain_db(base_gain);
         let pitch = f64::from(sane(sound.pitch, 1., 0.125, 4.));
         let playback = if sound.streaming {
             let mut data = StreamingSoundData::from_file(&sound.path)
@@ -201,7 +210,14 @@ impl<B: Backend + Send + Sync + 'static> AudioBackend for KiraAudioBackend<B> {
         };
         let id = VoiceId(self.next_id);
         self.next_id = self.next_id.wrapping_add(1);
-        self.voices.insert(id, Voice { playback, spatial });
+        self.voices.insert(
+            id,
+            Voice {
+                playback,
+                spatial,
+                base_gain,
+            },
+        );
         Ok(id)
     }
 
@@ -268,6 +284,17 @@ impl<B: Backend + Send + Sync + 'static> AudioBackend for KiraAudioBackend<B> {
     fn collect_finished(&mut self) {
         self.voices
             .retain(|_, voice| voice.playback.state() != PlaybackState::Stopped);
+    }
+
+    fn kind(&self) -> crate::AudioBackendKind {
+        crate::AudioBackendKind::Kira
+    }
+
+    fn set_voice_occlusion(&mut self, voice: VoiceId, gain_scale: f32, _low_pass_hz: f32) {
+        if let Some(entry) = self.voices.get_mut(&voice) {
+            let scaled = entry.base_gain * sane(gain_scale, 1.0, 0.0, 1.0);
+            entry.playback.set_volume(gain_db(scaled));
+        }
     }
 }
 

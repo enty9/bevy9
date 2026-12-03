@@ -93,10 +93,24 @@ impl Default for BusDefaults {
     }
 }
 
-/// Project defaults for each supported bus.
+/// Audio mixer backend selected in `project.toml`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioBackendKind {
+    /// Classic Kira mixer backend (default).
+    #[default]
+    Kira,
+    /// Modular Firewheel DSP audio graph backend.
+    Firewheel,
+}
+
+/// Project defaults for the audio backend and each supported bus.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AudioSettings {
+    /// Active audio backend implementation (`kira` or `firewheel`).
+    #[serde(default)]
+    pub backend: AudioBackendKind,
     /// Overall output.
     pub master: BusDefaults,
     /// Sound effects.
@@ -127,5 +141,38 @@ impl AudioSettings {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn audio_backend_defaults_to_kira_and_roundtrips_json() {
+        let legacy: AudioSettings = serde_json::from_str("{}").expect("legacy json should parse");
+        assert_eq!(legacy.backend, AudioBackendKind::Kira);
+        assert!(legacy.validate().is_ok());
+
+        let fw: AudioSettings =
+            serde_json::from_str(r#"{"backend":"firewheel"}"#).expect("firewheel json should parse");
+        assert_eq!(fw.backend, AudioBackendKind::Firewheel);
+        assert_eq!(
+            serde_json::to_string(&AudioBackendKind::Kira).unwrap(),
+            "\"kira\""
+        );
+        assert_eq!(
+            serde_json::to_string(&AudioBackendKind::Firewheel).unwrap(),
+            "\"firewheel\""
+        );
+
+        let legacy_toml: RuntimeDefaults =
+            toml::from_str("[audio.music]\ngain = 0.5\n").expect("legacy toml should parse");
+        assert_eq!(legacy_toml.audio.backend, AudioBackendKind::Kira);
+        assert_eq!(legacy_toml.audio.music.gain, 0.5);
+
+        let fw_toml: RuntimeDefaults =
+            toml::from_str("[audio]\nbackend = \"firewheel\"\n").expect("fw toml should parse");
+        assert_eq!(fw_toml.audio.backend, AudioBackendKind::Firewheel);
     }
 }

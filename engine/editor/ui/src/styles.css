@@ -2491,6 +2491,58 @@ button.ghost-btn:hover:not(:disabled) {
   box-shadow: inset 0 -2px 0 #eb7aa7;
 }
 
+.agraph-tab-icon,
+.kind-agraph {
+  color: #2ee6c5;
+  flex-shrink: 0;
+}
+
+.model-tab.agraph-doc-tab.active {
+  box-shadow: inset 0 -2px 0 #2ee6c5;
+}
+
+.cb-badge.cb-badge-agraph {
+  color: #7df5de;
+  border-color: rgba(46, 230, 197, 0.5);
+  background: rgba(14, 48, 46, 0.92);
+}
+
+.agraph-details-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px 8px;
+  border-radius: 6px;
+  background: rgba(46, 230, 197, 0.08);
+  border: 1px solid rgba(46, 230, 197, 0.28);
+}
+
+.gameplay-audio-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.gameplay-audio-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.gameplay-agraph-btn {
+  padding: 2px 7px;
+  font-size: 11px;
+  color: #7df5de;
+  border: 1px solid rgba(46, 230, 197, 0.35);
+}
+
+.gameplay-agraph-btn:hover:not(:disabled) {
+  background: rgba(46, 230, 197, 0.14);
+  border-color: rgba(46, 230, 197, 0.6);
+}
+
 .script-hint {
   font-size: 11px;
   line-height: 1.4;

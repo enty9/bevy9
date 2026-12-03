@@ -7,6 +7,7 @@ import {
   type DragEvent as ReactDragEvent,
 } from "react";
 import {
+  AudioWaveform,
   Box,
   Check,
   ChevronRight,
@@ -36,6 +37,7 @@ import {
 } from "../lib/assetDrag";
 import { pickImportAssetFiles } from "../lib/tauriBridge";
 import { isEditableModel } from "../lib/modelTabs";
+import { isAudioGraphPath, normalizeAudioGraphPath } from "../lib/audioGraph";
 import { normalizeVisualScriptPath } from "../lib/visualScript";
 import { BrpRpcError, type BrpClient } from "../protocol/brpClient";
 import type {
@@ -54,6 +56,9 @@ interface ContentBrowserPanelProps {
   onCreateVisualScript?: (scriptPath: string) => void;
   onEditVisualScript?: (asset: AssetRecord) => void;
   openScriptIds?: string[];
+  onCreateAudioGraph?: (graphPath: string) => void;
+  onEditAudioGraph?: (graphPath: string) => void;
+  openAudioGraphPaths?: string[];
   snapshot: AssetRegistrySnapshot | null;
   currentFolder: string;
   onChangeFolder: (folder: string) => void;
@@ -144,6 +149,9 @@ export function ContentBrowserPanel({
   onCreateVisualScript,
   onEditVisualScript,
   openScriptIds = [],
+  onCreateAudioGraph,
+  onEditAudioGraph,
+  openAudioGraphPaths = [],
   snapshot,
   currentFolder,
   onChangeFolder,
@@ -162,6 +170,7 @@ export function ContentBrowserPanel({
   const [newFolderOpen, setNewFolderOpen] = useState(false);
   const [modelName, setModelName] = useState<string | null>(null);
   const [scriptName, setScriptName] = useState<string | null>(null);
+  const [audioGraphName, setAudioGraphName] = useState<string | null>(null);
   const [newFolderName, setNewFolderName] = useState("");
   const [renamePath, setRenamePath] = useState("");
   const [tagsDraft, setTagsDraft] = useState("");
@@ -238,11 +247,28 @@ export function ContentBrowserPanel({
     onCreateVisualScript(normalized);
   }
 
+  function createAudioGraph() {
+    if (!onCreateAudioGraph || audioGraphName === null) return;
+    const defaultFolder = currentFolder || "audio";
+    const normalized = normalizeAudioGraphPath(audioGraphName, defaultFolder);
+    if (!normalized) {
+      setActionError("Enter a valid audio graph name (e.g. ambient_synth) without '..' or invalid characters.");
+      return;
+    }
+    setActionError(null);
+    setAudioGraphName(null);
+    onCreateAudioGraph(normalized);
+  }
+
   function selectAsset(asset: AssetRecord) {
     setSelectedUuid(asset.uuid);
   }
 
   function activateAsset(asset: AssetRecord) {
+    if (isAudioGraphPath(asset.relative_path)) {
+      onEditAudioGraph?.(asset.relative_path);
+      return;
+    }
     if (onOpenModel && isEditableModel(asset)) {
       void onOpenModel(asset).catch((err) =>
         setActionError(err instanceof Error ? err.message : String(err)),
@@ -268,6 +294,7 @@ export function ContentBrowserPanel({
   useEffect(() => {
     setModelName(null);
     setScriptName(null);
+    setAudioGraphName(null);
     setNewFolderOpen(false);
   }, [snapshot?.root_dir]);
 
@@ -315,8 +342,12 @@ export function ContentBrowserPanel({
     const q = search.trim().toLowerCase();
     const globalFilterActive = q.length > 0 || kindFilter !== "all";
     return snapshot.assets.filter((asset) => {
-      if (kindFilter !== "all" && asset.kind !== kindFilter) {
-        return false;
+      if (kindFilter !== "all") {
+        const matchesAudioGraph =
+          kindFilter === "audio" && isAudioGraphPath(asset.relative_path);
+        if (asset.kind !== kindFilter && !matchesAudioGraph) {
+          return false;
+        }
       }
       if (!globalFilterActive) {
         if (directParentFolder(asset.relative_path) !== currentFolder) {
@@ -562,11 +593,26 @@ export function ContentBrowserPanel({
           <button
             type="button"
             className="ghost-btn"
+            disabled={!onCreateAudioGraph || !snapshot || busyAction}
+            title="Create a new Firewheel DSP audio graph (.agraph.ron)"
+            onClick={() => {
+              setNewFolderOpen(false);
+              setModelName(null);
+              setScriptName(null);
+              setAudioGraphName((prev) => (prev === null ? "new_audio_graph" : null));
+            }}
+          >
+            <AudioWaveform size={13} /> New Audio Graph
+          </button>
+          <button
+            type="button"
+            className="ghost-btn"
             disabled={!onCreateVisualScript || !snapshot || busyAction}
             title="Create a new visual script graph compiled to .rhai"
             onClick={() => {
               setNewFolderOpen(false);
               setModelName(null);
+              setAudioGraphName(null);
               setScriptName((prev) => (prev === null ? "new_script" : null));
             }}
           >
@@ -584,6 +630,7 @@ export function ContentBrowserPanel({
             onClick={() => {
               setNewFolderOpen(false);
               setScriptName(null);
+              setAudioGraphName(null);
               setModelName((prev) => (prev === null ? "New Model" : null));
             }}
           >
@@ -593,7 +640,7 @@ export function ContentBrowserPanel({
             type="button"
             className="ghost-btn"
             disabled={!brpClient || busyAction}
-            onClick={() => { setModelName(null); setScriptName(null); setNewFolderOpen((open) => !open); }}
+            onClick={() => { setModelName(null); setScriptName(null); setAudioGraphName(null); setNewFolderOpen((open) => !open); }}
             title="New folder inside current directory"
           >
             <FolderPlus size={13} />
@@ -722,6 +769,36 @@ export function ContentBrowserPanel({
         </form>
       )}
 
+      {audioGraphName !== null && (
+        <form className="cb-inline-bar" onSubmit={(e) => { e.preventDefault(); createAudioGraph(); }}>
+          <span className="muted">{currentFolder || "audio"}/</span>
+          <input
+            autoFocus
+            className="text-input"
+            aria-label="New audio graph name"
+            value={audioGraphName}
+            disabled={busyAction}
+            onFocus={(e) => e.target.select()}
+            onChange={(e) => setAudioGraphName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") setAudioGraphName(null);
+            }}
+          />
+          <span className="muted">.agraph.ron</span>
+          <button type="submit" className="primary-btn" disabled={busyAction}>
+            Create Audio Graph
+          </button>
+          <button
+            type="button"
+            className="ghost-btn"
+            disabled={busyAction}
+            onClick={() => setAudioGraphName(null)}
+          >
+            Cancel
+          </button>
+        </form>
+      )}
+
       {actionError && (
         <div className="cb-error-bar">
           <span>{actionError}</span>
@@ -793,22 +870,31 @@ export function ContentBrowserPanel({
               {visibleAssets.map((asset) => {
                 const thumbUrl = thumbnails[`${asset.uuid}:${asset.source_hash}`];
                 const isSelected = asset.uuid === selectedUuid;
+                const isAudioGraph = isAudioGraphPath(asset.relative_path);
                 const isOpenModel = openModelIds.includes(asset.uuid);
                 const isOpenScript = openScriptIds.includes(asset.uuid);
+                const isOpenAudioGraph =
+                  isAudioGraph && openAudioGraphPaths.includes(asset.relative_path);
                 const modelHint =
-                  isEditableModel(asset) && onOpenModel
-                    ? "Double-click to edit in Blender · "
-                    : asset.kind === "script" && onEditVisualScript
-                      ? "Double-click to edit visual graph · "
-                      : "";
+                  isAudioGraph && onEditAudioGraph
+                    ? "Double-click to edit audio DSP graph · "
+                    : isEditableModel(asset) && onOpenModel
+                      ? "Double-click to edit in Blender · "
+                      : asset.kind === "script" && onEditVisualScript
+                        ? "Double-click to edit visual graph · "
+                        : "";
                 const dragHint =
                   asset.kind === "script"
                     ? "Drag to a ScriptComponent slot in Inspector"
-                    : "Drag to Viewport or Inspector";
+                    : isAudioGraph
+                      ? "Open in Audio Graph Editor or reference in AudioGraphEmitter"
+                      : "Drag to Viewport or Inspector";
                 return (
                   <div
                     key={asset.uuid}
-                    className={`cb-card ${isSelected ? "selected" : ""} ${isOpenModel || isOpenScript ? "cb-card-open" : ""}`}
+                    className={`cb-card ${isSelected ? "selected" : ""} ${
+                      isOpenModel || isOpenScript || isOpenAudioGraph ? "cb-card-open" : ""
+                    }`}
                     draggable
                     onDragStart={(e) => handleAssetDragStart(e, asset)}
                     onDragEnd={() => clearDraggedAsset()}
@@ -817,7 +903,9 @@ export function ContentBrowserPanel({
                     title={`${asset.relative_path}\nUUID: ${asset.uuid}\n${modelHint}${dragHint}`}
                   >
                     <div className="cb-thumb-box">
-                      {thumbUrl ? (
+                      {isAudioGraph ? (
+                        <AudioWaveform size={32} className="cb-kind-icon kind-agraph" />
+                      ) : thumbUrl ? (
                         <img
                           src={thumbUrl}
                           alt={asset.name}
@@ -837,10 +925,21 @@ export function ContentBrowserPanel({
                           GRAPH
                         </span>
                       )}
+                      {isOpenAudioGraph && (
+                        <span className="cb-model-open-badge" title="Open in Audio DSP Graph tab">
+                          DSP
+                        </span>
+                      )}
                       <span
-                        className={`cb-badge ${asset.kind === "script" ? "cb-badge-script" : ""}`}
+                        className={`cb-badge ${
+                          isAudioGraph
+                            ? "cb-badge-agraph"
+                            : asset.kind === "script"
+                              ? "cb-badge-script"
+                              : ""
+                        }`}
                       >
-                        {kindShortLabel(asset.kind)}
+                        {isAudioGraph ? "DSP" : kindShortLabel(asset.kind)}
                       </span>
                     </div>
                     <div className="cb-card-name truncate">{asset.name}</div>
@@ -865,7 +964,10 @@ export function ContentBrowserPanel({
                 </div>
               ))}
               {visibleAssets.map((asset) => {
+                const isAudioGraph = isAudioGraphPath(asset.relative_path);
                 const isOpenModel = openModelIds.includes(asset.uuid);
+                const isOpenAudioGraph =
+                  isAudioGraph && openAudioGraphPaths.includes(asset.relative_path);
                 return (
                   <div
                     key={asset.uuid}
@@ -876,10 +978,15 @@ export function ContentBrowserPanel({
                     onClick={() => selectAsset(asset)}
                     onDoubleClick={() => activateAsset(asset)}
                   >
-                    {renderKindIcon(asset.kind, 14)}
+                    {isAudioGraph ? (
+                      <AudioWaveform size={14} className="cb-kind-icon kind-agraph" />
+                    ) : (
+                      renderKindIcon(asset.kind, 14)
+                    )}
                     <span className="cb-list-name truncate">{asset.relative_path}</span>
                     {isOpenModel && <span className="cb-model-open-pill">BLENDER</span>}
-                    <span className="muted">{kindShortLabel(asset.kind)}</span>
+                    {isOpenAudioGraph && <span className="cb-model-open-pill">DSP</span>}
+                    <span className="muted">{isAudioGraph ? "DSP" : kindShortLabel(asset.kind)}</span>
                     <span className="muted">{formatBytes(asset.file_size)}</span>
                   </div>
                 );
@@ -893,7 +1000,11 @@ export function ContentBrowserPanel({
         <div className="cb-details">
             <div className="cb-details-header">
               <div className="cb-details-title">
-                {renderKindIcon(selectedAsset.kind, 15)}
+                {isAudioGraphPath(selectedAsset.relative_path) ? (
+                  <AudioWaveform size={15} className="cb-kind-icon kind-agraph" />
+                ) : (
+                  renderKindIcon(selectedAsset.kind, 15)
+                )}
                 <span className="truncate">{selectedAsset.name}</span>
               </div>
               <button
@@ -993,7 +1104,56 @@ export function ContentBrowserPanel({
               </div>
             )}
 
-            {selectedAsset.kind === "audio" && (
+            {isAudioGraphPath(selectedAsset.relative_path) && (
+              <div className="agraph-details-card">
+                <div className="script-details-top">
+                  <span className="badge badge-audio">Audio DSP Graph</span>
+                  <button
+                    type="button"
+                    className="ghost-btn"
+                    title="Copy relative audio graph path"
+                    onClick={() => {
+                      if (navigator.clipboard?.writeText) {
+                        void navigator.clipboard
+                          .writeText(selectedAsset.relative_path)
+                          .then(() => {
+                            setCopiedPath(true);
+                            if (copyTimerRef.current !== null) {
+                              window.clearTimeout(copyTimerRef.current);
+                            }
+                            copyTimerRef.current = window.setTimeout(() => {
+                              copyTimerRef.current = null;
+                              setCopiedPath(false);
+                            }, 1500);
+                          })
+                          .catch(() => {});
+                      }
+                    }}
+                  >
+                    {copiedPath ? <Check size={12} /> : <Copy size={12} />}
+                    {copiedPath ? "Copied" : "Copy path"}
+                  </button>
+                </div>
+                {onEditAudioGraph && (
+                  <div className="model-details-bar">
+                    <button
+                      type="button"
+                      className="primary"
+                      disabled={busyAction}
+                      onClick={() => onEditAudioGraph(selectedAsset.relative_path)}
+                    >
+                      <AudioWaveform size={12} />
+                      Edit Audio Graph
+                    </button>
+                  </div>
+                )}
+                <div className="muted">
+                  Double-click or click <strong>Edit Audio Graph</strong> to design DSP nodes and live gameplay parameters.
+                </div>
+              </div>
+            )}
+
+            {selectedAsset.kind === "audio" && !isAudioGraphPath(selectedAsset.relative_path) && (
               <div className="audio-preview-bar">
                 <button
                   type="button"

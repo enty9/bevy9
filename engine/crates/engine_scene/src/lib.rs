@@ -62,7 +62,7 @@ use bevy_ecs::{
     schedule::{IntoScheduleConfigs, SystemSet},
 };
 use bevy_transform::components::Transform;
-use engine_audio::{AudioEmitter, AudioListener};
+use engine_audio::{AudioEmitter, AudioGraphEmitter, AudioListener, ReverbVolume};
 use engine_core::{schedule::EngineSet, AssetUuid, EntityGuid, WorldMode};
 use engine_physics::{
     CharacterController2D, CharacterController3D, Collider2D, Collider3D, CollisionLayers,
@@ -179,6 +179,8 @@ impl Plugin for EngineScenePlugin {
             .allow::<CharacterController2D>()
             .allow::<CharacterController3D>()
             .allow::<AudioEmitter>()
+            .allow::<AudioGraphEmitter>()
+            .allow::<ReverbVolume>()
             .allow::<AudioListener>();
         app.insert_resource(filter);
 

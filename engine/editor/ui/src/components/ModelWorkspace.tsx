@@ -1,11 +1,18 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { AlertTriangle, Box, FileCode2, Monitor, Save, X } from "lucide-react";
+import { AlertTriangle, AudioWaveform, Box, FileCode2, Monitor, Save, X } from "lucide-react";
 import type { ModelTab } from "../lib/modelTabs";
 
 export interface WorkspaceScriptTab {
   id: string;
   scriptPath: string;
+  dirty: boolean;
+  errorCount: number;
+}
+
+export interface WorkspaceAudioGraphTab {
+  id: string;
+  graphPath: string;
   dirty: boolean;
   errorCount: number;
 }
@@ -29,13 +36,18 @@ interface Props {
   active: string | null;
   scriptTabs?: WorkspaceScriptTab[];
   activeScriptTabId?: string | null;
+  audioGraphTabs?: WorkspaceAudioGraphTab[];
+  activeAudioGraphTabId?: string | null;
   occluded?: boolean;
   select: (token: string | null) => void;
   close: (token: string) => Promise<void>;
   selectScriptTab?: (id: string | null) => void;
   closeScriptTab?: (id: string) => void;
+  selectAudioGraphTab?: (id: string | null) => void;
+  closeAudioGraphTab?: (id: string) => void;
   onModelSaved?: (tab: ModelTab) => Promise<void> | void;
   scriptContent?: ReactNode;
+  audioGraphContent?: ReactNode;
   children: ReactNode;
 }
 
@@ -67,13 +79,18 @@ export function ModelWorkspace({
   active,
   scriptTabs = [],
   activeScriptTabId = null,
+  audioGraphTabs = [],
+  activeAudioGraphTabId = null,
   occluded = false,
   select,
   close,
   selectScriptTab,
   closeScriptTab,
+  selectAudioGraphTab,
+  closeAudioGraphTab,
   onModelSaved,
   scriptContent,
+  audioGraphContent,
   children,
 }: Props) {
   const [closing, setClosing] = useState<string | null>(null);
@@ -88,9 +105,14 @@ export function ModelWorkspace({
 
   const activeScriptTab =
     scriptTabs.find((tab) => tab.id === activeScriptTabId) ?? null;
-  const activeTab = activeScriptTab
-    ? null
-    : (tabs.find((tab) => tab.token === active) ?? null);
+  const activeAudioGraphTab =
+    activeScriptTab
+      ? null
+      : (audioGraphTabs.find((tab) => tab.id === activeAudioGraphTabId) ?? null);
+  const activeTab =
+    activeScriptTab || activeAudioGraphTab
+      ? null
+      : (tabs.find((tab) => tab.token === active) ?? null);
 
   useEffect(() => {
     const valid = new Set(tabs.map((tab) => tab.token));
@@ -145,18 +167,30 @@ export function ModelWorkspace({
     (token: string | null) => {
       setClosing(null);
       selectScriptTab?.(null);
+      selectAudioGraphTab?.(null);
       select(token);
     },
-    [select, selectScriptTab],
+    [select, selectScriptTab, selectAudioGraphTab],
   );
 
   const switchToScript = useCallback(
     (id: string) => {
       setClosing(null);
       select(null);
+      selectAudioGraphTab?.(null);
       selectScriptTab?.(id);
     },
-    [select, selectScriptTab],
+    [select, selectScriptTab, selectAudioGraphTab],
+  );
+
+  const switchToAudioGraph = useCallback(
+    (id: string) => {
+      setClosing(null);
+      select(null);
+      selectScriptTab?.(null);
+      selectAudioGraphTab?.(id);
+    },
+    [select, selectScriptTab, selectAudioGraphTab],
   );
 
   const handleBadgeChange = useCallback((token: string, next: TabBadge) => {
@@ -190,6 +224,7 @@ export function ModelWorkspace({
           return;
         }
         selectScriptTab?.(null);
+        selectAudioGraphTab?.(null);
         select(token);
         setClosing(token);
       } catch {
@@ -200,16 +235,16 @@ export function ModelWorkspace({
         closingTokensRef.current.delete(token);
       }
     },
-    [saving, tabs, reportSaved, close, select, selectScriptTab],
+    [saving, tabs, reportSaved, close, select, selectScriptTab, selectAudioGraphTab],
   );
 
   return (
     <section className="model-workspace">
-      {(tabs.length > 0 || scriptTabs.length > 0) && (
+      {(tabs.length > 0 || scriptTabs.length > 0 || audioGraphTabs.length > 0) && (
         <nav className="model-tabs" aria-label="Viewport documents">
           <button
             type="button"
-            className={`model-tab-btn ${!activeTab && !activeScriptTab ? "active" : ""}`}
+            className={`model-tab-btn ${!activeTab && !activeScriptTab && !activeAudioGraphTab ? "active" : ""}`}
             disabled={saving}
             onClick={() => switchTo(null)}
           >
@@ -303,10 +338,54 @@ export function ModelWorkspace({
               </div>
             );
           })}
+          {audioGraphTabs.map((tab) => {
+            const isSelected = activeAudioGraphTab?.id === tab.id;
+            const fileName = tab.graphPath.split("/").pop() ?? tab.graphPath;
+            return (
+              <div
+                key={tab.id}
+                className={`model-tab agraph-doc-tab ${isSelected ? "active" : ""}`}
+              >
+                <button
+                  type="button"
+                  className={`model-tab-btn ${isSelected ? "active" : ""}`}
+                  title={tab.graphPath}
+                  disabled={saving}
+                  onClick={() => switchToAudioGraph(tab.id)}
+                >
+                  <AudioWaveform size={12} className="agraph-tab-icon" />
+                  <span className="truncate">{fileName}</span>
+                  {tab.dirty && (
+                    <span className="model-tab-dirty" title="Unsaved audio graph changes">
+                      *
+                    </span>
+                  )}
+                  {tab.errorCount > 0 && (
+                    <AlertTriangle
+                      size={11}
+                      className="model-tab-error-icon"
+                      aria-label={`${tab.errorCount} audio graph errors`}
+                    />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  className="model-tab-close"
+                  aria-label={`Close ${tab.graphPath}`}
+                  title="Close audio graph tab"
+                  disabled={saving}
+                  onClick={() => closeAudioGraphTab?.(tab.id)}
+                >
+                  <X size={12} />
+                </button>
+              </div>
+            );
+          })}
         </nav>
       )}
-      {!activeTab && !activeScriptTab && children}
+      {!activeTab && !activeScriptTab && !activeAudioGraphTab && children}
       {scriptContent}
+      {audioGraphContent}
       {tabs.map((tab) => (
         <ModelSurface
           key={tab.token}

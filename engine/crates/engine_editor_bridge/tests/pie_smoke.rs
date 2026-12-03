@@ -284,6 +284,7 @@ fn setup_full_pie_app(
         .insert_resource(AudioOptions {
             device: false,
             gameplay: false,
+            ..Default::default()
         })
         .insert_resource(InputContexts {
             domain: InputDomain::Editor,
