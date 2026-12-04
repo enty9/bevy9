@@ -841,7 +841,20 @@ export function App() {
   );
 
   const handleVisualScriptSaved = useCallback(
-    async (res: VScriptSaveResult) => {
+    async (id: string, res: VScriptSaveResult, meta?: { stillDirty?: boolean }) => {
+      setScriptTabs((prev) =>
+        prev.map((tab) =>
+          tab.id === id
+            ? {
+                ...tab,
+                isNew: false,
+                dirty: meta?.stillDirty ? true : false,
+                scriptPath: res.script_path || tab.scriptPath,
+                assetUuid: res.asset_uuid ?? tab.assetUuid,
+              }
+            : tab,
+        ),
+      );
       await refreshAssets();
       appendLog({
         timestamp_ms: Date.now(),
@@ -1955,7 +1968,7 @@ export function App() {
                 pieActive={pieActive}
                 assets={assetSnapshot?.assets ?? []}
                 onStateChange={(state) => handleScriptTabStateChange(tab.id, state)}
-                onSaved={handleVisualScriptSaved}
+                onSaved={(res, meta) => handleVisualScriptSaved(tab.id, res, meta)}
                 onClose={() => handleCloseScriptTab(tab.id)}
               />
             ))}

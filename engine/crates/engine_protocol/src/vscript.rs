@@ -17,6 +17,9 @@ pub const METHOD_VSCRIPT_LOAD: &str = "engine.vscript.load";
 /// BRP method name for validating and compiling a [`VisualScriptGraph`] to Rhai without saving.
 pub const METHOD_VSCRIPT_COMPILE: &str = "engine.vscript.compile";
 
+/// BRP method name for parsing Rhai source code into a [`VisualScriptGraph`] without saving.
+pub const METHOD_VSCRIPT_DECOMPILE: &str = "engine.vscript.decompile";
+
 /// BRP method name for validating, compiling, and atomically saving `.vscript.ron` and `.rhai`.
 pub const METHOD_VSCRIPT_SAVE: &str = "engine.vscript.save";
 
@@ -488,6 +491,29 @@ pub struct VscriptCompileResult {
     /// Mapping of 1-based `.rhai` line numbers to [`VisualNode::id`].
     pub line_to_node: BTreeMap<usize, String>,
     /// Validation and Rhai compiler diagnostics.
+    pub diagnostics: Vec<VisualDiagnostic>,
+}
+
+/// Parameters for [`METHOD_VSCRIPT_DECOMPILE`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VscriptDecompileParams {
+    /// Rhai source code to parse into a [`VisualScriptGraph`].
+    pub rhai_source: String,
+    /// Optional existing graph used to preserve user-arranged canvas node positions.
+    #[serde(default)]
+    pub existing_graph: Option<VisualScriptGraph>,
+}
+
+/// Response returned by [`METHOD_VSCRIPT_DECOMPILE`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VscriptDecompileResult {
+    /// `true` when Rhai syntax checking, decompilation, and graph validation succeeded with zero errors.
+    pub ok: bool,
+    /// Reconstructed visual script graph (or an empty/partial graph when `ok` is `false`).
+    pub graph: VisualScriptGraph,
+    /// Mapping of 1-based line numbers in the input `rhai_source` to [`VisualNode::id`].
+    pub line_to_node: BTreeMap<usize, String>,
+    /// Syntax, unsupported-construct, and graph validation diagnostics.
     pub diagnostics: Vec<VisualDiagnostic>,
 }
 

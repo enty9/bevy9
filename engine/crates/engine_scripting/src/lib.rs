@@ -16,6 +16,7 @@ pub mod diagnostics;
 pub mod hot_reload;
 pub mod reflect_bridge;
 pub mod rhai_backend;
+pub mod visual_decompile;
 pub mod visual_graph;
 
 /// Commonly used scripting types, resources, components, and helpers.
@@ -36,6 +37,10 @@ pub mod prelude {
             ScriptHotReloadWatcher, ScriptReloadedEvent,
         },
         rhai_backend::RhaiBackend,
+        visual_decompile::{
+            decompile_rhai_to_graph, decompile_rhai_to_graph_with_backend,
+            decompile_rhai_to_graph_with_engine, layout_visual_graph, DecompiledVisualScript,
+        },
         visual_graph::{
             compile_visual_graph, compile_visual_graph_with_backend,
             compile_visual_graph_with_engine, deserialize_graph_ron, parse_node_map_from_rhai,

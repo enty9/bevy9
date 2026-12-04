@@ -30,9 +30,10 @@ use engine_physics::EnginePhysicsPlugin;
 use engine_protocol::{
     AssetListResult, PieStateResult, VisualDiagnosticSeverity, VisualEdge, VisualLiteral,
     VisualNode, VisualNodeKind, VisualScriptGraph, VisualVarType, VisualVariable,
-    VscriptCompileResult, VscriptDiagnosticsResult, VscriptLoadResult, VscriptSaveResult,
-    METHOD_ASSET_DELETE, METHOD_ASSET_LIST, METHOD_ASSET_MOVE, METHOD_PIE_PLAY, METHOD_PIE_STOP,
-    METHOD_VSCRIPT_COMPILE, METHOD_VSCRIPT_DIAGNOSTICS, METHOD_VSCRIPT_LOAD, METHOD_VSCRIPT_SAVE,
+    VscriptCompileResult, VscriptDecompileResult, VscriptDiagnosticsResult, VscriptLoadResult,
+    VscriptSaveResult, METHOD_ASSET_DELETE, METHOD_ASSET_LIST, METHOD_ASSET_MOVE, METHOD_PIE_PLAY,
+    METHOD_PIE_STOP, METHOD_VSCRIPT_COMPILE, METHOD_VSCRIPT_DECOMPILE, METHOD_VSCRIPT_DIAGNOSTICS,
+    METHOD_VSCRIPT_LOAD, METHOD_VSCRIPT_SAVE,
 };
 use engine_render::EngineRenderPlugin;
 use engine_scene::{EngineScenePlugin, SceneEntity};
@@ -520,4 +521,156 @@ fn vscript_brp_load_compile_save_hot_reload_and_diagnostics_roundtrip() {
         .root
         .join("assets/scripts/mover_renamed.vscript.ron")
         .exists());
+}
+
+#[test]
+fn vscript_brp_decompile_live_code_to_graph_save_and_error_reporting() {
+    let project = TempProject::new();
+    let brp_port = allocate_free_port();
+    let mut app = build_editor_app(&project, brp_port);
+
+    // 1. Decompile hand-written Rhai code via BRP.
+    let hand_written = r#"
+let speed = 3.0;
+
+fn on_update(dt) {
+    transform.translate(speed, 0.0, 0.0);
+}
+"#;
+    let decompiled: VscriptDecompileResult = call_brp_ok(
+        &mut app,
+        brp_port,
+        METHOD_VSCRIPT_DECOMPILE,
+        Some(json!({
+            "rhai_source": hand_written,
+        })),
+    );
+    assert!(
+        decompiled.ok,
+        "expected clean decompile, got diagnostics: {:?}",
+        decompiled.diagnostics
+    );
+    assert_eq!(decompiled.graph.variables.len(), 1);
+    assert_eq!(decompiled.graph.variables[0].name, "speed");
+    assert!(decompiled
+        .graph
+        .nodes
+        .iter()
+        .any(|n| matches!(n.kind, VisualNodeKind::OnUpdate)));
+    assert!(decompiled
+        .graph
+        .nodes
+        .iter()
+        .any(|n| matches!(n.kind, VisualNodeKind::Translate { .. })));
+    assert!(decompiled.line_to_node.contains_key(&4));
+    assert!(decompiled.line_to_node.contains_key(&5));
+
+    // 2. Save the decompiled graph via BRP, attach to entity, enter PIE, and verify movement!
+    let saved: VscriptSaveResult = call_brp_ok(
+        &mut app,
+        brp_port,
+        METHOD_VSCRIPT_SAVE,
+        Some(json!({
+            "script_path": "scripts/from_code.rhai",
+            "graph": decompiled.graph,
+        })),
+    );
+    assert!(saved.saved);
+    let script_uuid = saved.asset_uuid.expect("saved script should get UUID");
+
+    let entity = app
+        .world_mut()
+        .spawn((
+            SceneEntity,
+            EntityGuid::new(),
+            Name::new("CodeMover"),
+            Transform::IDENTITY,
+            ScriptComponent::from_uuid(script_uuid),
+        ))
+        .id();
+
+    let pie_play: PieStateResult = call_brp_ok(&mut app, brp_port, METHOD_PIE_PLAY, None);
+    assert!(pie_play.state.is_playing());
+    app.world_mut()
+        .resource_mut::<Time>()
+        .advance_by(Duration::from_secs_f32(0.016));
+    app.update();
+
+    let x_after = app.world().get::<Transform>(entity).unwrap().translation.x;
+    assert!(
+        x_after >= 3.0,
+        "expected CodeMover translated by >= 3.0 on X, got {x_after}"
+    );
+    let _pie_stop: PieStateResult = call_brp_ok(&mut app, brp_port, METHOD_PIE_STOP, None);
+
+    // 3. Preserve existing canvas positions when editing compiled annotated Rhai.
+    let mut positioned = translate_graph(1.0);
+    positioned.nodes[0].x = 144.0;
+    positioned.nodes[0].y = 222.0;
+    positioned.nodes[1].x = 512.0;
+    positioned.nodes[1].y = 222.0;
+    let edited_annotated =
+        "fn on_update(dt) { // @node:ev_update\n    transform.translate(7.0, 0.0, 0.0); // @node:n_move\n}\n";
+    let preserved: VscriptDecompileResult = call_brp_ok(
+        &mut app,
+        brp_port,
+        METHOD_VSCRIPT_DECOMPILE,
+        Some(json!({
+            "rhai_source": edited_annotated,
+            "existing_graph": positioned,
+        })),
+    );
+    assert!(preserved.ok, "diagnostics: {:?}", preserved.diagnostics);
+    let ev = preserved
+        .graph
+        .nodes
+        .iter()
+        .find(|n| n.id == "ev_update")
+        .unwrap();
+    let mv = preserved
+        .graph
+        .nodes
+        .iter()
+        .find(|n| n.id == "n_move")
+        .unwrap();
+    assert_eq!((ev.x, ev.y), (144.0, 222.0));
+    assert_eq!((mv.x, mv.y), (512.0, 222.0));
+    assert_eq!(
+        mv.kind,
+        VisualNodeKind::Translate {
+            x: 7.0,
+            y: 0.0,
+            z: 0.0
+        }
+    );
+
+    // 4. Syntax error returns `ok: false` with line/column diagnostics.
+    let bad_syntax: VscriptDecompileResult = call_brp_ok(
+        &mut app,
+        brp_port,
+        METHOD_VSCRIPT_DECOMPILE,
+        Some(json!({
+            "rhai_source": "fn on_start() {\n    transform.translate(1.0,\n}",
+        })),
+    );
+    assert!(!bad_syntax.ok);
+    assert!(bad_syntax
+        .diagnostics
+        .iter()
+        .any(|d| d.severity == VisualDiagnosticSeverity::Error && d.line.is_some()));
+
+    // 5. Unsupported construct returns `ok: false` with line diagnostics.
+    let bad_construct: VscriptDecompileResult = call_brp_ok(
+        &mut app,
+        brp_port,
+        METHOD_VSCRIPT_DECOMPILE,
+        Some(json!({
+            "rhai_source": "fn my_custom_fn(a, b) {\n    events.log(a);\n}",
+        })),
+    );
+    assert!(!bad_construct.ok);
+    assert!(bad_construct
+        .diagnostics
+        .iter()
+        .any(|d| d.line == Some(1) && d.message.contains("unsupported function")));
 }

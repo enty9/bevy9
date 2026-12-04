@@ -873,3 +873,278 @@ fn sandbox_3d_visual_demo_sample_compiles_matches_rhai_and_executes() {
     assert_eq!(custom[1].name, "visual_demo_pulse");
     assert_eq!(custom[1].payload, serde_json::json!(1));
 }
+
+#[test]
+fn hand_written_rhai_decompiles_compiles_and_executes_identically_in_ecs() {
+    let rhai_code = r#"
+let total = 0;
+let step_vec = vec3(1.0, 2.0, 0.0);
+
+fn on_start() {
+    for i in 1..4 {
+        total += i;
+    }
+    let remaining = 2;
+    while total < 8 {
+        total += 1;
+    }
+    if total == 8 && !false {
+        entity.set_field("CounterComp", "value", total);
+        events.emit("code_ready", total);
+    } else {
+        events.emit("unexpected", 0);
+    }
+    transform.set_translation(step_vec.x, step_vec.y, 3.0);
+}
+
+fn on_update(dt) {
+    let rate = if ("speed" in props) { props["speed"] } else { 4.0 };
+    transform.translate(dt * rate, 0.0, 0.0);
+    transform.rotate_y(0.25);
+}
+"#;
+
+    let decompiled = decompile_rhai_to_graph(rhai_code, None);
+    assert!(
+        decompiled.ok,
+        "decompile failed: {:?}",
+        decompiled.diagnostics
+    );
+    assert!(
+        validate_visual_graph(&decompiled.graph).is_empty(),
+        "reconstructed graph must be valid"
+    );
+    assert!(
+        !decompiled.line_to_node.is_empty(),
+        "line_to_node should map source lines to nodes"
+    );
+
+    let compiled = compile_visual_graph(&decompiled.graph);
+    assert!(
+        compiled.ok,
+        "compile failed: {:?}\nsource:\n{}",
+        compiled.diagnostics, compiled.rhai_source
+    );
+
+    let mut app = build_app();
+    let script_uuid = app
+        .world_mut()
+        .resource_mut::<ScriptRuntime>()
+        .register_inline_script("handwritten_to_graph.rhai", &compiled.rhai_source)
+        .expect("recompiled visual script should load");
+
+    let entity = app
+        .world_mut()
+        .spawn((
+            SceneEntity,
+            EntityGuid::new(),
+            Name::new("CodeDriven"),
+            Transform::IDENTITY,
+            CounterComp::default(),
+            ScriptComponent::from_uuid(script_uuid),
+        ))
+        .id();
+
+    step_update(&mut app, 0.5);
+
+    assert!(
+        app.world().resource::<ScriptDiagnostics>().is_empty(),
+        "unexpected runtime diagnostics: {:?}",
+        app.world().resource::<ScriptDiagnostics>().entries()
+    );
+    assert_eq!(app.world().get::<CounterComp>(entity).unwrap().value, 8);
+    let tfm = app.world().get::<Transform>(entity).unwrap();
+    // Initial set_translation(1, 2, 3) + translate(0.5 * 4.0 = 2.0, 0, 0) => (3, 2, 3)
+    assert!(
+        (tfm.translation - Vec3::new(3.0, 2.0, 3.0)).length() < 1e-4,
+        "unexpected translation: {:?}",
+        tfm.translation
+    );
+    assert!(tfm.rotation.angle_between(bevy_math::Quat::from_rotation_y(0.25)) < 1e-3);
+
+    let custom = &app.world().resource::<CapturedEvents>().custom;
+    assert_eq!(custom.len(), 1);
+    assert_eq!(custom[0].name, "code_ready");
+    assert_eq!(custom[0].payload, serde_json::json!(8));
+}
+
+#[test]
+fn bidirectional_workflow_code_edit_then_graph_edit_executes_both_changes() {
+    // 1. Start from visual_demo.rhai (graph -> code), edit the code directly to change
+    //    default spin_speed from 1.5 to 2.0 and add a second event in on_start.
+    let original_rhai = include_str!("../../../samples/sandbox_3d/assets/scripts/visual_demo.rhai");
+    let edited_rhai = original_rhai
+        .replace("else { 1.5 }", "else { 2.0 }")
+        .replace(
+            "events.emit(\"visual_demo_started\", \"ready\"); // @node:emit_start",
+            "events.emit(\"visual_demo_started\", \"ready\"); // @node:emit_start\n    events.emit(\"from_code_edit\", \"yes\");",
+        );
+
+    let decompiled = decompile_rhai_to_graph(&edited_rhai, None);
+    assert!(
+        decompiled.ok,
+        "decompile after code edit failed: {:?}",
+        decompiled.diagnostics
+    );
+
+    // 2. Now edit the reconstructed graph directly (add a Translate node on the end of on_update's
+    //    branch_pulse -> next chain!) to prove simultaneous graph + code authoring works seamlessly.
+    let mut graph = decompiled.graph;
+    graph.nodes.push(node(
+        "n_graph_move",
+        VisualNodeKind::Translate {
+            x: 1.0,
+            y: 0.0,
+            z: 0.0,
+        },
+    ));
+    graph.edges.push(edge(
+        "e_graph_move",
+        "branch_pulse",
+        "next",
+        "n_graph_move",
+        "exec",
+    ));
+
+    let recompiled = compile_visual_graph(&graph);
+    assert!(
+        recompiled.ok,
+        "recompile after graph edit failed: {:?}",
+        recompiled.diagnostics
+    );
+
+    let mut app = build_app();
+    let script_uuid = app
+        .world_mut()
+        .resource_mut::<ScriptRuntime>()
+        .register_inline_script("bidirectional.rhai", &recompiled.rhai_source)
+        .expect("bidirectional script should compile");
+
+    let entity = app
+        .world_mut()
+        .spawn((
+            SceneEntity,
+            EntityGuid::new(),
+            Name::new("BiDirEntity"),
+            Transform::IDENTITY,
+            ScriptComponent::from_uuid(script_uuid),
+        ))
+        .id();
+
+    step_update(&mut app, 0.5);
+
+    assert!(app.world().resource::<ScriptDiagnostics>().is_empty());
+    let tfm = app.world().get::<Transform>(entity).unwrap();
+    // Code edit: spin_speed = 2.0 -> rotation = 0.5 * 2.0 = 1.0 rad
+    assert!(
+        tfm.rotation
+            .angle_between(bevy_math::Quat::from_rotation_y(1.0))
+            < 1e-3,
+        "expected rotation 1.0 rad from code edit, got {:?}",
+        tfm.rotation
+    );
+    // Graph edit: Translate(1, 0, 0) on branch_pulse.next -> translation.x == 1.0
+    assert!(
+        (tfm.translation - Vec3::new(1.0, 0.0, 0.0)).length() < 1e-4,
+        "expected translation (1, 0, 0) from graph edit, got {:?}",
+        tfm.translation
+    );
+    let events = &app.world().resource::<CapturedEvents>().custom;
+    assert!(
+        events
+            .iter()
+            .any(|e| e.name == "from_code_edit" && e.payload == serde_json::json!("yes")),
+        "expected event added via code edit, got {events:?}"
+    );
+}
+
+#[test]
+fn decompiled_neg_vec_shorthand_props_and_nested_loops_execute_identically_in_ecs() {
+    let source = r#"
+let base_vec = vec3(2.0, 0.0, 0.0);
+let acc = 0;
+
+fn on_start() {
+    transform.translate(-base_vec);
+    transform.translate(-vec3(0.0, 1.0, 0.0));
+
+    if !props.paused {
+        transform.translate(props.offset);
+        for i in (0..=2) {
+            while acc < i {
+                acc += 1;
+            }
+        }
+    }
+
+    if props.tag == "boss" {
+        events.emit("tier", "boss");
+    } else if acc == 2 {
+        events.emit("tier", "grunt");
+    } else {
+        events.emit("tier", "other");
+    }
+    events.emit("after_chain", acc);
+}
+"#;
+
+    let decompiled = decompile_rhai_to_graph(source, None);
+    assert!(
+        decompiled.ok,
+        "decompile failed: {:?}",
+        decompiled.diagnostics
+    );
+    let compiled = compile_visual_graph(&decompiled.graph);
+    assert!(
+        compiled.ok,
+        "compile failed: {:?}\nsource:\n{}",
+        compiled.diagnostics, compiled.rhai_source
+    );
+
+    // Execute with EMPTY props first to prove inferred defaults don't crash at runtime!
+    let mut app = build_app();
+    let uuid = app
+        .world_mut()
+        .resource_mut::<ScriptRuntime>()
+        .register_inline_script("edge_cases.rhai", &compiled.rhai_source)
+        .expect("script should compile");
+
+    let e_default = app
+        .world_mut()
+        .spawn((
+            SceneEntity,
+            EntityGuid::new(),
+            Name::new("DefaultPropsEntity"),
+            Transform::IDENTITY,
+            ScriptComponent::from_uuid(uuid),
+        ))
+        .id();
+
+    step_update(&mut app, 0.016);
+
+    assert!(
+        app.world().resource::<ScriptDiagnostics>().is_empty(),
+        "unexpected runtime diagnostics with default props: {:?}",
+        app.world().resource::<ScriptDiagnostics>().entries()
+    );
+    let tfm = app.world().get::<Transform>(e_default).unwrap();
+    // -base_vec = (-2, 0, 0), -vec3(0, 1, 0) = (0, -1, 0), props.offset default = (0, 0, 0)
+    assert!(
+        (tfm.translation - Vec3::new(-2.0, -1.0, 0.0)).length() < 1e-4,
+        "expected (-2, -1, 0), got {:?}",
+        tfm.translation
+    );
+    let events = &app.world().resource::<CapturedEvents>().custom;
+    assert!(
+        events
+            .iter()
+            .any(|e| e.name == "tier" && e.payload == serde_json::json!("grunt")),
+        "expected tier=grunt, got {events:?}"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| e.name == "after_chain" && e.payload == serde_json::json!(2)),
+        "expected after_chain=2, got {events:?}"
+    );
+}

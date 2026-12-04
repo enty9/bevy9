@@ -66,9 +66,10 @@ pub mod prelude {
         vscript::{
             VisualDiagnostic, VisualDiagnosticSeverity, VisualEdge, VisualLiteral, VisualNode,
             VisualNodeKind, VisualScriptGraph, VisualVarType, VisualVariable,
-            VscriptCompileParams, VscriptCompileResult, VscriptDiagnosticsParams,
-            VscriptDiagnosticsResult, VscriptLoadParams, VscriptLoadResult, VscriptSaveParams,
-            VscriptSaveResult, METHOD_VSCRIPT_COMPILE, METHOD_VSCRIPT_DIAGNOSTICS,
+            VscriptCompileParams, VscriptCompileResult, VscriptDecompileParams,
+            VscriptDecompileResult, VscriptDiagnosticsParams, VscriptDiagnosticsResult,
+            VscriptLoadParams, VscriptLoadResult, VscriptSaveParams, VscriptSaveResult,
+            METHOD_VSCRIPT_COMPILE, METHOD_VSCRIPT_DECOMPILE, METHOD_VSCRIPT_DIAGNOSTICS,
             METHOD_VSCRIPT_LOAD, METHOD_VSCRIPT_SAVE, VISUAL_SCRIPT_GRAPH_VERSION,
         },
         PROTOCOL_VERSION,
@@ -702,6 +703,25 @@ mod tests {
         let compile_back: VscriptCompileResult =
             serde_json::from_str(&serde_json::to_string(&compile_res).unwrap()).unwrap();
         assert_eq!(compile_back, compile_res);
+
+        assert_eq!(METHOD_VSCRIPT_DECOMPILE, "engine.vscript.decompile");
+        let decompile_params = VscriptDecompileParams {
+            rhai_source: "fn on_start() {}".into(),
+            existing_graph: Some(graph.clone()),
+        };
+        let decompile_params_back: VscriptDecompileParams =
+            serde_json::from_str(&serde_json::to_string(&decompile_params).unwrap()).unwrap();
+        assert_eq!(decompile_params_back, decompile_params);
+
+        let decompile_res = VscriptDecompileResult {
+            ok: true,
+            graph: graph.clone(),
+            line_to_node: line_to_node.clone(),
+            diagnostics: vec![diag.clone()],
+        };
+        let decompile_res_back: VscriptDecompileResult =
+            serde_json::from_str(&serde_json::to_string(&decompile_res).unwrap()).unwrap();
+        assert_eq!(decompile_res_back, decompile_res);
 
         let save_res = VscriptSaveResult {
             saved: true,

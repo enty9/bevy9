@@ -363,7 +363,7 @@ pub fn is_valid_identifier(name: &str) -> bool {
     !RESERVED_IDENTIFIERS.contains(&name)
 }
 
-fn is_valid_node_id(id: &str) -> bool {
+pub(crate) fn is_valid_node_id(id: &str) -> bool {
     !id.is_empty()
         && !id
             .chars()

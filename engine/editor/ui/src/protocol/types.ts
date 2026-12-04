@@ -511,6 +511,18 @@ export interface VScriptCompileResult {
   diagnostics: VisualDiagnostic[];
 }
 
+export interface VScriptDecompileParams {
+  rhai_source: string;
+  existing_graph?: VisualScriptGraph | null;
+}
+
+export interface VScriptDecompileResult {
+  ok: boolean;
+  graph: VisualScriptGraph;
+  line_to_node: Record<string, string>;
+  diagnostics: VisualDiagnostic[];
+}
+
 export interface VScriptSaveParams {
   asset_uuid?: string | null;
   script_path: string;

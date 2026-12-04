@@ -44,6 +44,8 @@ import type {
   ViewportMode,
   VScriptCompileParams,
   VScriptCompileResult,
+  VScriptDecompileParams,
+  VScriptDecompileResult,
   VScriptDiagnosticsParams,
   VScriptDiagnosticsResult,
   VScriptLoadParams,
@@ -366,6 +368,12 @@ export class BrpClient {
 
   vscriptCompile(params: VScriptCompileParams): Promise<VScriptCompileResult> {
     return this.call<VScriptCompileResult>("engine.vscript.compile", params);
+  }
+
+  vscriptDecompile(
+    params: VScriptDecompileParams,
+  ): Promise<VScriptDecompileResult> {
+    return this.call<VScriptDecompileResult>("engine.vscript.decompile", params);
   }
 
   vscriptSave(params: VScriptSaveParams): Promise<VScriptSaveResult> {

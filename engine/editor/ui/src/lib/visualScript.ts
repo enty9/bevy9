@@ -775,7 +775,11 @@ export const NODE_SPECS: Record<VisualNodeType, VisualNodeSpec> = {
     label: "Raycast 3D",
     headerColor: HEADER_COLORS.Physics,
     description: "Casts a 3D ray and outputs hit status and distance.",
-    inputs: [],
+    inputs: [
+      { name: "origin", label: "Origin", kind: "vec3", optional: true },
+      { name: "direction", label: "Direction", kind: "vec3", optional: true },
+      { name: "max_distance", label: "Max Dist", kind: "float", optional: true },
+    ],
     outputs: [
       { name: "hit", label: "Hit", kind: "bool" },
       { name: "distance", label: "Distance", kind: "float" },
@@ -1288,73 +1292,343 @@ export function createStarterGraph(): VisualScriptGraph {
   };
 }
 
+const EVENT_SORT_ORDER: Partial<Record<VisualNodeType, number>> = {
+  on_start: 0,
+  on_update: 1,
+  on_fixed_update: 2,
+  on_collision: 3,
+  on_trigger_enter: 4,
+  on_trigger_exit: 5,
+  on_animation_event: 6,
+};
+
+const EXEC_OUTPUT_PINS = new Set([
+  "exec",
+  "then",
+  "else",
+  "next",
+  "body",
+  "completed",
+  "then_0",
+  "then_1",
+  "then_2",
+]);
+
+function isExecNodeType(type: VisualNodeType): boolean {
+  const spec = NODE_SPECS[type];
+  return (
+    spec.inputs.some((p) => p.kind === "exec") ||
+    spec.outputs.some((p) => p.kind === "exec")
+  );
+}
+
+function estimateNodeHeight(type: VisualNodeType): number {
+  switch (type) {
+    case "on_start":
+    case "play_emitter":
+    case "despawn_self":
+      return 92;
+    case "on_update":
+    case "on_fixed_update":
+    case "on_collision":
+    case "on_trigger_enter":
+    case "on_trigger_exit":
+    case "on_animation_event":
+    case "get_var":
+    case "literal":
+    case "not":
+    case "input_pressed":
+    case "input_just_pressed":
+    case "input_axis_1d":
+    case "rotate_y":
+    case "play_audio":
+    case "play_sprite_animation":
+    case "play_model_animation":
+    case "log":
+      return 116;
+    case "branch":
+    case "while":
+    case "sequence":
+    case "set_var":
+    case "get_prop":
+    case "get_field":
+    case "make_vec2":
+    case "break_vec3":
+    case "input_axis_2d":
+    case "apply_impulse_2d":
+    case "move_character_2d":
+    case "emit_event":
+      return 148;
+    case "for_range":
+    case "binary_op":
+    case "make_vec3":
+    case "set_field":
+    case "apply_impulse_3d":
+    case "move_character_3d":
+      return 176;
+    case "translate":
+    case "set_position":
+    case "spawn_prefab":
+      return 196;
+    case "raycast_3d":
+      return 210;
+  }
+}
+
 export function autoLayoutGraph(graph: VisualScriptGraph): VisualScriptGraph {
   if (graph.nodes.length === 0) {
     return graph;
   }
 
-  const incoming = new Map<string, number>();
-  const outgoing = new Map<string, string[]>();
+  const nodeById = new Map<string, VisualNode>();
   for (const node of graph.nodes) {
-    incoming.set(node.id, 0);
-    outgoing.set(node.id, []);
+    nodeById.set(node.id, node);
   }
+
+  const execOut = new Map<string, Array<{ pin: string; dst: string }>>();
+  const dataIn = new Map<string, string[]>();
+  const allOut = new Map<string, string[]>();
+
   for (const edge of graph.edges) {
-    if (incoming.has(edge.to_node) && outgoing.has(edge.from_node)) {
-      incoming.set(edge.to_node, (incoming.get(edge.to_node) ?? 0) + 1);
-      outgoing.get(edge.from_node)!.push(edge.to_node);
+    if (!nodeById.has(edge.from_node) || !nodeById.has(edge.to_node)) {
+      continue;
+    }
+    const outs = allOut.get(edge.from_node) ?? [];
+    outs.push(edge.to_node);
+    allOut.set(edge.from_node, outs);
+
+    if (EXEC_OUTPUT_PINS.has(edge.from_pin)) {
+      const list = execOut.get(edge.from_node) ?? [];
+      list.push({ pin: edge.from_pin, dst: edge.to_node });
+      execOut.set(edge.from_node, list);
+    } else {
+      const list = dataIn.get(edge.to_node) ?? [];
+      list.push(edge.from_node);
+      dataIn.set(edge.to_node, list);
     }
   }
 
-  const depth = new Map<string, number>();
-  const queue: string[] = [];
+  const eventNodes = graph.nodes
+    .filter((n) => EVENT_SORT_ORDER[n.kind.type] !== undefined)
+    .sort((a, b) => {
+      const ka = EVENT_SORT_ORDER[a.kind.type] ?? 99;
+      const kb = EVENT_SORT_ORDER[b.kind.type] ?? 99;
+      return ka !== kb ? ka - kb : a.id.localeCompare(b.id);
+    });
 
-  for (const node of graph.nodes) {
-    if (isEventNodeType(node.kind.type) || (incoming.get(node.id) ?? 0) === 0) {
-      depth.set(node.id, 0);
-      queue.push(node.id);
-    }
-  }
+  const assigned = new Set<string>();
+  const lanes: string[][] = [];
 
-  let cursor = 0;
-  while (cursor < queue.length) {
-    const id = queue[cursor++];
-    const d = depth.get(id) ?? 0;
-    for (const nextId of outgoing.get(id) ?? []) {
-      const nextDepth = d + 1;
-      if ((depth.get(nextId) ?? -1) < nextDepth && nextDepth <= graph.nodes.length) {
-        depth.set(nextId, nextDepth);
-        queue.push(nextId);
+  for (const ev of eventNodes) {
+    const laneNodes: string[] = [ev.id];
+    const laneSet = new Set<string>([ev.id]);
+    const execQueue: string[] = [ev.id];
+    let qIdx = 0;
+
+    while (qIdx < execQueue.length) {
+      const cur = execQueue[qIdx++];
+      for (const { dst } of execOut.get(cur) ?? []) {
+        if (!assigned.has(dst) && !laneSet.has(dst)) {
+          laneSet.add(dst);
+          laneNodes.push(dst);
+          execQueue.push(dst);
+        }
       }
     }
-  }
 
-  for (const node of graph.nodes) {
-    if (!depth.has(node.id)) {
-      depth.set(node.id, 0);
+    const dataQueue: string[] = [...laneNodes];
+    let dqIdx = 0;
+    while (dqIdx < dataQueue.length) {
+      const cur = dataQueue[dqIdx++];
+      for (const src of dataIn.get(cur) ?? []) {
+        const srcNode = nodeById.get(src);
+        if (
+          srcNode &&
+          EVENT_SORT_ORDER[srcNode.kind.type] === undefined &&
+          !assigned.has(src) &&
+          !laneSet.has(src)
+        ) {
+          laneSet.add(src);
+          laneNodes.push(src);
+          dataQueue.push(src);
+        }
+      }
     }
+
+    for (const id of laneNodes) {
+      assigned.add(id);
+    }
+    lanes.push(laneNodes);
   }
 
-  const columns = new Map<number, VisualNode[]>();
-  for (const node of graph.nodes) {
-    const col = depth.get(node.id) ?? 0;
-    const list = columns.get(col) ?? [];
-    list.push(node);
-    columns.set(col, list);
+  const orphans = graph.nodes.map((n) => n.id).filter((id) => !assigned.has(id));
+  if (orphans.length > 0) {
+    lanes.push(orphans);
   }
+
+  const COL_SPACING = 300;
+  const BASE_X = 60;
+  const LANE_GAP = 72;
+  const ROW_GAP = 32;
 
   const positions = new Map<string, { x: number; y: number }>();
-  const colSpacing = 310;
-  const rowSpacing = 195;
-  const sortedCols = [...columns.keys()].sort((a, b) => a - b);
-  for (const col of sortedCols) {
-    const list = columns.get(col) ?? [];
-    list.forEach((node, rowIdx) => {
-      positions.set(node.id, {
-        x: 60 + col * colSpacing,
-        y: 60 + rowIdx * rowSpacing,
-      });
-    });
+  let laneTopY = 60;
+
+  for (const lane of lanes) {
+    const laneSet = new Set(lane);
+    const col = new Map<string, number>(lane.map((id) => [id, 0]));
+    const maxIters = Math.max(1, lane.length);
+
+    for (let iter = 0; iter < maxIters; iter += 1) {
+      let changed = false;
+      for (const u of lane) {
+        const uCol = col.get(u) ?? 0;
+        for (const v of allOut.get(u) ?? []) {
+          if (laneSet.has(v) && (col.get(v) ?? 0) < uCol + 1) {
+            col.set(v, uCol + 1);
+            changed = true;
+          }
+        }
+      }
+      // Keep Branch `next` / loop `completed` continuations right of their branch/loop body.
+      for (const u of lane) {
+        const nexts = execOut.get(u);
+        if (!nexts) continue;
+        const contEntry = nexts.find(
+          (e) => e.pin === "next" || e.pin === "completed",
+        );
+        if (!contEntry || !laneSet.has(contEntry.dst)) continue;
+        const cont = contEntry.dst;
+
+        const contReach = new Set<string>([cont]);
+        const cq: string[] = [cont];
+        for (let ci = 0; ci < cq.length; ci += 1) {
+          for (const { dst } of execOut.get(cq[ci]) ?? []) {
+            if (laneSet.has(dst) && !contReach.has(dst)) {
+              contReach.add(dst);
+              cq.push(dst);
+            }
+          }
+        }
+
+        let maxBodyCol = col.get(u) ?? 0;
+        const visitedBody = new Set<string>();
+        const bq: string[] = [];
+        for (const { pin, dst } of nexts) {
+          if (
+            (pin === "then" || pin === "else" || pin === "body") &&
+            laneSet.has(dst) &&
+            !contReach.has(dst) &&
+            !visitedBody.has(dst)
+          ) {
+            visitedBody.add(dst);
+            bq.push(dst);
+          }
+        }
+        for (let bi = 0; bi < bq.length; bi += 1) {
+          const b = bq[bi];
+          maxBodyCol = Math.max(maxBodyCol, col.get(b) ?? 0);
+          for (const { dst } of execOut.get(b) ?? []) {
+            if (laneSet.has(dst) && !contReach.has(dst) && !visitedBody.has(dst)) {
+              visitedBody.add(dst);
+              bq.push(dst);
+            }
+          }
+        }
+
+        if ((col.get(cont) ?? 0) < maxBodyCol + 1) {
+          col.set(cont, maxBodyCol + 1);
+          changed = true;
+        }
+      }
+      if (!changed) break;
+    }
+
+    const execRow = new Map<string, number>();
+    if (lane.length > 0) {
+      const root = lane[0];
+      execRow.set(root, 0);
+      const q: string[] = [root];
+      for (let qi = 0; qi < q.length; qi += 1) {
+        const cur = q[qi];
+        const curRow = execRow.get(cur) ?? 0;
+        for (const { pin, dst } of execOut.get(cur) ?? []) {
+          if (!laneSet.has(dst) || execRow.has(dst)) continue;
+          const delta =
+            pin === "else" || pin === "body" || pin === "then_1"
+              ? 1
+              : pin === "then_2"
+                ? 2
+                : 0;
+          execRow.set(dst, curRow + delta);
+          q.push(dst);
+        }
+      }
+    }
+
+    const execGroups = new Map<string, { row: number; col: number; ids: string[] }>();
+    const dataGroups = new Map<number, string[]>();
+    let maxExecRow = 0;
+
+    for (const id of lane) {
+      const c = col.get(id) ?? 0;
+      const node = nodeById.get(id)!;
+      if (isExecNodeType(node.kind.type)) {
+        const r = execRow.get(id) ?? 0;
+        maxExecRow = Math.max(maxExecRow, r);
+        const key = `${r}:${c}`;
+        const group = execGroups.get(key) ?? { row: r, col: c, ids: [] };
+        group.ids.push(id);
+        execGroups.set(key, group);
+      } else {
+        const list = dataGroups.get(c) ?? [];
+        list.push(id);
+        dataGroups.set(c, list);
+      }
+    }
+
+    const execRowY = new Map<number, number>();
+    let cursorY = laneTopY;
+    for (let r = 0; r <= maxExecRow; r += 1) {
+      execRowY.set(r, cursorY);
+      let maxStackH = 0;
+      for (const group of execGroups.values()) {
+        if (group.row !== r) continue;
+        const stackH = group.ids.reduce(
+          (acc, id) => acc + estimateNodeHeight(nodeById.get(id)!.kind.type) + ROW_GAP,
+          0,
+        );
+        maxStackH = Math.max(maxStackH, stackH);
+      }
+      if (maxStackH > 0) {
+        cursorY += maxStackH;
+      }
+    }
+
+    let laneBottom = cursorY;
+    for (const group of execGroups.values()) {
+      const x = BASE_X + group.col * COL_SPACING;
+      let y = execRowY.get(group.row) ?? laneTopY;
+      for (const id of group.ids) {
+        positions.set(id, { x: Math.round(x), y: Math.round(y) });
+        y += estimateNodeHeight(nodeById.get(id)!.kind.type) + ROW_GAP;
+        laneBottom = Math.max(laneBottom, y);
+      }
+    }
+
+    const dataTopY = laneBottom > laneTopY ? laneBottom + 8 : laneTopY;
+    const sortedDataCols = [...dataGroups.keys()].sort((a, b) => a - b);
+    for (const c of sortedDataCols) {
+      const x = BASE_X + c * COL_SPACING;
+      let y = dataTopY;
+      for (const id of dataGroups.get(c) ?? []) {
+        positions.set(id, { x: Math.round(x), y: Math.round(y) });
+        y += estimateNodeHeight(nodeById.get(id)!.kind.type) + ROW_GAP;
+        laneBottom = Math.max(laneBottom, y);
+      }
+    }
+
+    laneTopY = laneBottom + LANE_GAP;
   }
 
   return {
@@ -1588,6 +1862,614 @@ export function nodeForLine(
     return null;
   }
   return lineToNode[String(line)] ?? null;
+}
+
+/**
+ * Returns the 1-based line number containing character offset `offset` in `source`.
+ */
+export function lineNumberAtOffset(source: string, offset: number): number {
+  const clamped = Math.max(0, Math.min(offset, source.length));
+  let line = 1;
+  for (let i = 0; i < clamped; i += 1) {
+    if (source.charCodeAt(i) === 10) {
+      line += 1;
+    }
+  }
+  return line;
+}
+
+/**
+ * Returns the 0-based character offset of the start of 1-based `line` in `source`.
+ */
+export function offsetForLine(source: string, line: number): number {
+  if (line <= 1) {
+    return 0;
+  }
+  let current = 1;
+  for (let i = 0; i < source.length; i += 1) {
+    if (source.charCodeAt(i) === 10) {
+      current += 1;
+      if (current === line) {
+        return i + 1;
+      }
+    }
+  }
+  return source.length;
+}
+
+export interface TextEditResult {
+  text: string;
+  selectionStart: number;
+  selectionEnd: number;
+}
+
+export interface TextHistorySnapshot {
+  text: string;
+  selectionStart: number;
+  selectionEnd: number;
+}
+
+export type TextHistoryEditKind = "typing" | "discrete" | "external";
+
+export interface TextHistoryState {
+  undoStack: TextHistorySnapshot[];
+  present: TextHistorySnapshot;
+  redoStack: TextHistorySnapshot[];
+  lastEditKind: TextHistoryEditKind | null;
+  lastTypingOp: "insert" | "backspace" | "delete" | null;
+  lastEditAt: number;
+  maxEntries: number;
+}
+
+export interface TextHistoryPushOptions {
+  now?: number;
+  coalesceMs?: number;
+  preEditSelection?: { start: number; end: number };
+}
+
+export interface TextHistoryStepResult {
+  state: TextHistoryState;
+  changed: boolean;
+}
+
+const DISCRETE_BEFORE_INPUT_TYPES = new Set([
+  "insertFromPaste",
+  "insertFromPasteAsQuotation",
+  "insertFromDrop",
+  "insertFromYank",
+  "insertReplacementText",
+  "insertLineBreak",
+  "insertParagraph",
+  "deleteByCut",
+  "deleteByDrag",
+  "deleteWordBackward",
+  "deleteWordForward",
+  "deleteSoftLineBackward",
+  "deleteSoftLineForward",
+  "deleteHardLineBackward",
+  "deleteHardLineForward",
+  "deleteEntireSoftLine",
+]);
+
+/**
+ * Classifies a DOM `beforeinput` `inputType` into `"discrete"` (always its own undo step)
+ * vs `"typing"` (eligible for single-character burst coalescing).
+ */
+export function classifyBeforeInputEditKind(inputType: string): TextHistoryEditKind {
+  return DISCRETE_BEFORE_INPUT_TYPES.has(inputType) ? "discrete" : "typing";
+}
+
+/**
+ * Matches a keyboard shortcut letter across both Latin remapped layouts (QWERTY/QWERTZ/AZERTY/Dvorak)
+ * and non-Latin layouts (e.g. Russian/Cyrillic where `key` is non-ASCII and `code` is physical `KeyZ`).
+ */
+export function matchesShortcutKey(
+  key: string,
+  code: string,
+  expectedLetter: string,
+  expectedCode: string,
+): boolean {
+  if (/^[a-z]$/i.test(key)) {
+    return key.toLowerCase() === expectedLetter.toLowerCase();
+  }
+  return code === expectedCode;
+}
+
+function clampSelection(
+  textLength: number,
+  selectionStart: number,
+  selectionEnd: number,
+): { selectionStart: number; selectionEnd: number } {
+  const start = Math.max(0, Math.min(Math.trunc(selectionStart), textLength));
+  const end = Math.max(start, Math.min(Math.trunc(selectionEnd), textLength));
+  return { selectionStart: start, selectionEnd: end };
+}
+
+function classifySingleCharTypingOp(
+  prev: TextHistorySnapshot,
+  next: TextHistorySnapshot,
+): "insert" | "backspace" | "delete" | null {
+  if (
+    prev.selectionStart !== prev.selectionEnd ||
+    next.selectionStart !== next.selectionEnd
+  ) {
+    return null;
+  }
+  const delta = next.text.length - prev.text.length;
+  if (delta === 1 && next.selectionStart === prev.selectionStart + 1) {
+    const pos = prev.selectionStart;
+    const inserted = next.text[pos];
+    if (
+      inserted !== "\n" &&
+      inserted !== "\r" &&
+      prev.text.slice(0, pos) === next.text.slice(0, pos) &&
+      prev.text.slice(pos) === next.text.slice(pos + 1)
+    ) {
+      return "insert";
+    }
+    return null;
+  }
+  if (delta === -1) {
+    // Backspace: deleted character immediately before previous caret
+    if (next.selectionStart === prev.selectionStart - 1) {
+      const pos = next.selectionStart;
+      const deleted = prev.text[pos];
+      if (
+        deleted !== "\n" &&
+        deleted !== "\r" &&
+        prev.text.slice(0, pos) === next.text.slice(0, pos) &&
+        prev.text.slice(pos + 1) === next.text.slice(pos)
+      ) {
+        return "backspace";
+      }
+      return null;
+    }
+    // Forward Delete: deleted character immediately at previous caret
+    if (next.selectionStart === prev.selectionStart) {
+      const pos = prev.selectionStart;
+      const deleted = prev.text[pos];
+      if (
+        deleted !== "\n" &&
+        deleted !== "\r" &&
+        prev.text.slice(0, pos) === next.text.slice(0, pos) &&
+        prev.text.slice(pos + 1) === next.text.slice(pos)
+      ) {
+        return "delete";
+      }
+      return null;
+    }
+  }
+  return null;
+}
+
+/**
+ * Creates a fresh undo/redo history state for the Rhai code editor.
+ */
+export function createTextHistory(
+  text: string,
+  selectionStart = 0,
+  selectionEnd = selectionStart,
+  maxEntries = 200,
+): TextHistoryState {
+  const clamped = clampSelection(text.length, selectionStart, selectionEnd);
+  return {
+    undoStack: [],
+    present: {
+      text,
+      selectionStart: clamped.selectionStart,
+      selectionEnd: clamped.selectionEnd,
+    },
+    redoStack: [],
+    lastEditKind: null,
+    lastTypingOp: null,
+    lastEditAt: 0,
+    maxEntries: Math.max(1, Math.trunc(maxEntries)),
+  };
+}
+
+/**
+ * Updates only the current snapshot's selection/caret range without creating an undo entry.
+ * Moving the caret away breaks active typing coalescing so subsequent edits form a new step.
+ */
+export function updateTextHistorySelection(
+  state: TextHistoryState,
+  selectionStart: number,
+  selectionEnd: number,
+): TextHistoryState {
+  const clamped = clampSelection(
+    state.present.text.length,
+    selectionStart,
+    selectionEnd,
+  );
+  if (
+    clamped.selectionStart === state.present.selectionStart &&
+    clamped.selectionEnd === state.present.selectionEnd
+  ) {
+    return state;
+  }
+  return {
+    ...state,
+    present: {
+      ...state.present,
+      selectionStart: clamped.selectionStart,
+      selectionEnd: clamped.selectionEnd,
+    },
+    lastTypingOp: null,
+  };
+}
+
+/**
+ * Records a text edit into undo history, preserving text and selection ranges.
+ * Consecutive single-character typing bursts coalesce within `coalesceMs`; discrete edits
+ * (Tab, Shift+Tab, Enter auto-indent, paste, multi-char replacements) and external graph
+ * updates always create distinct undo steps.
+ */
+export function pushTextHistory(
+  state: TextHistoryState,
+  next: TextHistorySnapshot,
+  kind: TextHistoryEditKind,
+  options?: TextHistoryPushOptions,
+): TextHistoryState {
+  const now = options?.now ?? Date.now();
+  const coalesceMs = options?.coalesceMs ?? 600;
+  const clampedNextSel = clampSelection(
+    next.text.length,
+    next.selectionStart,
+    next.selectionEnd,
+  );
+  const nextSnapshot: TextHistorySnapshot = {
+    text: next.text,
+    selectionStart: clampedNextSel.selectionStart,
+    selectionEnd: clampedNextSel.selectionEnd,
+  };
+
+  if (nextSnapshot.text === state.present.text) {
+    return updateTextHistorySelection(
+      state,
+      nextSnapshot.selectionStart,
+      nextSnapshot.selectionEnd,
+    );
+  }
+
+  let beforeSnapshot = state.present;
+  let selectionMovedBeforeEdit = false;
+  if (options?.preEditSelection) {
+    const preClamped = clampSelection(
+      state.present.text.length,
+      options.preEditSelection.start,
+      options.preEditSelection.end,
+    );
+    selectionMovedBeforeEdit =
+      preClamped.selectionStart !== state.present.selectionStart ||
+      preClamped.selectionEnd !== state.present.selectionEnd;
+    beforeSnapshot = {
+      text: state.present.text,
+      selectionStart: preClamped.selectionStart,
+      selectionEnd: preClamped.selectionEnd,
+    };
+  }
+
+  const typingOp =
+    kind === "typing"
+      ? classifySingleCharTypingOp(beforeSnapshot, nextSnapshot)
+      : null;
+
+  const canCoalesce =
+    kind === "typing" &&
+    typingOp !== null &&
+    !selectionMovedBeforeEdit &&
+    state.lastEditKind === "typing" &&
+    state.lastTypingOp === typingOp &&
+    state.undoStack.length > 0 &&
+    now - state.lastEditAt >= 0 &&
+    now - state.lastEditAt <= coalesceMs;
+
+  if (canCoalesce) {
+    return {
+      ...state,
+      present: nextSnapshot,
+      redoStack: [],
+      lastEditKind: "typing",
+      lastTypingOp: typingOp,
+      lastEditAt: now,
+    };
+  }
+
+  const nextUndo =
+    state.undoStack.length >= state.maxEntries
+      ? [...state.undoStack.slice(state.undoStack.length - state.maxEntries + 1), beforeSnapshot]
+      : [...state.undoStack, beforeSnapshot];
+
+  return {
+    ...state,
+    undoStack: nextUndo,
+    present: nextSnapshot,
+    redoStack: [],
+    lastEditKind: kind,
+    lastTypingOp: kind === "typing" ? typingOp : null,
+    lastEditAt: now,
+  };
+}
+
+/**
+ * Steps backward one entry in text history, restoring both text and caret/selection.
+ */
+export function undoTextHistory(state: TextHistoryState): TextHistoryStepResult {
+  if (state.undoStack.length === 0) {
+    return { state, changed: false };
+  }
+  const previous = state.undoStack[state.undoStack.length - 1];
+  const nextRedo =
+    state.redoStack.length >= state.maxEntries
+      ? [...state.redoStack.slice(state.redoStack.length - state.maxEntries + 1), state.present]
+      : [...state.redoStack, state.present];
+  return {
+    state: {
+      ...state,
+      undoStack: state.undoStack.slice(0, -1),
+      present: previous,
+      redoStack: nextRedo,
+      lastEditKind: null,
+      lastTypingOp: null,
+      lastEditAt: 0,
+    },
+    changed: true,
+  };
+}
+
+/**
+ * Steps forward one entry in text history, restoring both text and caret/selection.
+ */
+export function redoTextHistory(state: TextHistoryState): TextHistoryStepResult {
+  if (state.redoStack.length === 0) {
+    return { state, changed: false };
+  }
+  const next = state.redoStack[state.redoStack.length - 1];
+  const nextUndo =
+    state.undoStack.length >= state.maxEntries
+      ? [...state.undoStack.slice(state.undoStack.length - state.maxEntries + 1), state.present]
+      : [...state.undoStack, state.present];
+  return {
+    state: {
+      ...state,
+      undoStack: nextUndo,
+      present: next,
+      redoStack: state.redoStack.slice(0, -1),
+      lastEditKind: null,
+      lastTypingOp: null,
+      lastEditAt: 0,
+    },
+    changed: true,
+  };
+}
+
+export function canUndoTextHistory(state: TextHistoryState): boolean {
+  return state.undoStack.length > 0;
+}
+
+export function canRedoTextHistory(state: TextHistoryState): boolean {
+  return state.redoStack.length > 0;
+}
+
+export interface NodePositionOverride {
+  x: number;
+  y: number;
+  nodeType?: VisualNodeType;
+}
+
+/**
+ * Re-applies locally dragged node coordinates onto a freshly decompiled graph so
+ * debounced or in-flight Rhai -> Graph sync responses never snap moved nodes back to old positions.
+ * When `nodeType` is recorded on an override, coordinates are only applied if the node still has
+ * the same kind (preventing a newly created node that reuses an auto-generated ID from inheriting
+ * an unrelated deleted node's position).
+ */
+export function preserveNodePositions(
+  graph: VisualScriptGraph,
+  overrides: ReadonlyMap<string, NodePositionOverride>,
+): VisualScriptGraph {
+  if (overrides.size === 0) {
+    return graph;
+  }
+  let changed = false;
+  const nodes = graph.nodes.map((node) => {
+    const pos = overrides.get(node.id);
+    if (!pos || (pos.nodeType !== undefined && pos.nodeType !== node.kind.type)) {
+      return node;
+    }
+    const rx = Math.round(pos.x);
+    const ry = Math.round(pos.y);
+    if (node.x === rx && node.y === ry) {
+      return node;
+    }
+    changed = true;
+    return { ...node, x: rx, y: ry };
+  });
+  return changed ? { ...graph, nodes } : graph;
+}
+
+export interface QueuedGraphMutation {
+  updater: (prev: VisualScriptGraph) => VisualScriptGraph | null;
+  onApplied?: (next: VisualScriptGraph) => void;
+  onRejected?: () => void;
+}
+
+export interface QueuedGraphMutationsResult {
+  graph: VisualScriptGraph;
+  mutated: boolean;
+  appliedCallbacks: Array<() => void>;
+  rejectedCallbacks: Array<() => void>;
+}
+
+/**
+ * Folds a queue of pending graph mutations sequentially onto a freshly flushed graph so rapid
+ * concurrent edits (e.g. clicking `+Get` then `+Set` before async `vscriptDecompile` resolves)
+ * are all preserved in order instead of dropping earlier mutations.
+ */
+export function applyQueuedGraphMutations(
+  baseGraph: VisualScriptGraph,
+  mutations: readonly QueuedGraphMutation[],
+): QueuedGraphMutationsResult {
+  let current = baseGraph;
+  let mutated = false;
+  const appliedCallbacks: Array<() => void> = [];
+  const rejectedCallbacks: Array<() => void> = [];
+
+  for (const item of mutations) {
+    const next = item.updater(current);
+    if (next) {
+      current = next;
+      mutated = true;
+      if (item.onApplied) {
+        const snapshot = next;
+        const cb = item.onApplied;
+        appliedCallbacks.push(() => cb(snapshot));
+      }
+    } else if (item.onRejected) {
+      rejectedCallbacks.push(item.onRejected);
+    }
+  }
+
+  return {
+    graph: current,
+    mutated,
+    appliedCallbacks,
+    rejectedCallbacks,
+  };
+}
+
+/**
+ * Resolves a diagnostic to a node ID that actually exists in the currently displayed graph,
+ * falling back to `lineToNode` if `diag.node_id` came from a discarded decompile graph.
+ */
+export function resolveDiagnosticNodeId(
+  diag: Pick<VisualDiagnostic, "node_id" | "line">,
+  lineToNode: Record<string, string> | null | undefined,
+  validNodeIds: ReadonlySet<string>,
+): string | null {
+  if (diag.node_id && validNodeIds.has(diag.node_id)) {
+    return diag.node_id;
+  }
+  if (diag.line != null) {
+    const mapped = nodeForLine(lineToNode, diag.line);
+    if (mapped && validNodeIds.has(mapped)) {
+      return mapped;
+    }
+  }
+  return null;
+}
+
+function stripTrailingLineComment(line: string): string {
+  let quote: string | null = null;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (quote !== null) {
+      if (ch === "\\") {
+        i += 1;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "`") {
+      quote = ch;
+    } else if (ch === "/" && line[i + 1] === "/") {
+      return line.slice(0, i);
+    }
+  }
+  return line;
+}
+
+/**
+ * Applies Tab / Shift+Tab 4-space indentation to a single caret or multi-line selection.
+ */
+export function applyTabIndent(
+  source: string,
+  selectionStart: number,
+  selectionEnd: number,
+  outdent = false,
+): TextEditResult {
+  const indent = "    ";
+  const start = Math.max(0, Math.min(selectionStart, source.length));
+  const end = Math.max(start, Math.min(selectionEnd, source.length));
+
+  if (!outdent && start === end) {
+    const text = source.slice(0, start) + indent + source.slice(end);
+    return {
+      text,
+      selectionStart: start + indent.length,
+      selectionEnd: start + indent.length,
+    };
+  }
+
+  const lineStart = start === 0 ? 0 : source.lastIndexOf("\n", start - 1) + 1;
+  const endLookup = end > start && source.charCodeAt(end - 1) === 10 ? end - 1 : end;
+  const lineEndRaw = source.indexOf("\n", endLookup);
+  const lineEnd = lineEndRaw === -1 ? source.length : lineEndRaw;
+
+  const block = source.slice(lineStart, lineEnd);
+  const lines = block.split("\n");
+  let firstDelta = 0;
+  let totalDelta = 0;
+
+  const updatedLines = lines.map((line, idx) => {
+    if (!outdent) {
+      if (idx === 0) firstDelta = indent.length;
+      totalDelta += indent.length;
+      return indent + line;
+    }
+    let remove = 0;
+    if (line.startsWith("\t")) {
+      remove = 1;
+    } else {
+      while (remove < 4 && line.charCodeAt(remove) === 32) {
+        remove += 1;
+      }
+    }
+    if (idx === 0) firstDelta = -remove;
+    totalDelta -= remove;
+    return line.slice(remove);
+  });
+
+  const text = source.slice(0, lineStart) + updatedLines.join("\n") + source.slice(lineEnd);
+  const nextStart = Math.max(lineStart, start + firstDelta);
+  const nextEnd = Math.max(nextStart, end + totalDelta);
+  return { text, selectionStart: nextStart, selectionEnd: nextEnd };
+}
+
+/**
+ * Inserts a newline at the selection preserving current line indentation and adding
+ * an extra 4 spaces after `{` (including before trailing `// @node:...` comments).
+ */
+export function applyNewlineAutoIndent(
+  source: string,
+  selectionStart: number,
+  selectionEnd: number,
+): TextEditResult {
+  const start = Math.max(0, Math.min(selectionStart, source.length));
+  const end = Math.max(start, Math.min(selectionEnd, source.length));
+  const lineStart = start === 0 ? 0 : source.lastIndexOf("\n", start - 1) + 1;
+  const linePrefix = source.slice(lineStart, start);
+  const indentMatch = /^[ \t]*/.exec(linePrefix);
+  const baseIndent = indentMatch ? indentMatch[0] : "";
+  const codeBefore = stripTrailingLineComment(linePrefix).trimEnd();
+  const opensBrace = codeBefore.endsWith("{");
+  const nextNewline = source.indexOf("\n", end);
+  const restOfCurrentLine = source.slice(end, nextNewline === -1 ? source.length : nextNewline);
+  const closesBraceSameLine = /^[ \t]*\}/.test(restOfCurrentLine);
+
+  if (opensBrace && closesBraceSameLine) {
+    const insertion = `\n${baseIndent}    \n${baseIndent}`;
+    const text = source.slice(0, start) + insertion + source.slice(end);
+    const caret = start + 1 + baseIndent.length + 4;
+    return { text, selectionStart: caret, selectionEnd: caret };
+  }
+
+  const extra = opensBrace ? "    " : "";
+  const insertion = `\n${baseIndent}${extra}`;
+  const text = source.slice(0, start) + insertion + source.slice(end);
+  const caret = start + insertion.length;
+  return { text, selectionStart: caret, selectionEnd: caret };
 }
 
 /**

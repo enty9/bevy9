@@ -15,12 +15,16 @@ use engine_assets::AssetRegistry;
 use engine_core::AssetUuid;
 use engine_protocol::{
     VisualDiagnostic, VisualScriptGraph, VscriptCompileParams, VscriptCompileResult,
-    VscriptDiagnosticsParams, VscriptDiagnosticsResult, VscriptLoadParams, VscriptLoadResult,
-    VscriptSaveParams, VscriptSaveResult, METHOD_VSCRIPT_COMPILE, METHOD_VSCRIPT_DIAGNOSTICS,
-    METHOD_VSCRIPT_LOAD, METHOD_VSCRIPT_SAVE,
+    VscriptDecompileParams, VscriptDecompileResult, VscriptDiagnosticsParams,
+    VscriptDiagnosticsResult, VscriptLoadParams, VscriptLoadResult, VscriptSaveParams,
+    VscriptSaveResult, METHOD_VSCRIPT_COMPILE, METHOD_VSCRIPT_DECOMPILE,
+    METHOD_VSCRIPT_DIAGNOSTICS, METHOD_VSCRIPT_LOAD, METHOD_VSCRIPT_SAVE,
 };
 use engine_scripting::{
     hot_reload::{force_reload_script, reload_modified_scripts},
+    visual_decompile::{
+        decompile_rhai_to_graph, decompile_rhai_to_graph_with_backend, DecompiledVisualScript,
+    },
     visual_graph::{
         compile_visual_graph, compile_visual_graph_with_backend, deserialize_graph_ron,
         parse_node_map_from_rhai, script_diagnostic_to_visual, serialize_graph_ron,
@@ -37,6 +41,7 @@ pub(crate) fn register(plugin: RemotePlugin) -> RemotePlugin {
     plugin
         .with_method_main(METHOD_VSCRIPT_LOAD, handle_vscript_load)
         .with_method_main(METHOD_VSCRIPT_COMPILE, handle_vscript_compile)
+        .with_method_main(METHOD_VSCRIPT_DECOMPILE, handle_vscript_decompile)
         .with_method_main(METHOD_VSCRIPT_SAVE, handle_vscript_save)
         .with_method_main(METHOD_VSCRIPT_DIAGNOSTICS, handle_vscript_diagnostics)
 }
@@ -134,6 +139,18 @@ fn compile_with_world(
         }
     }
     compiled
+}
+
+fn decompile_with_world(
+    world: &World,
+    rhai_source: &str,
+    existing_graph: Option<&VisualScriptGraph>,
+) -> DecompiledVisualScript {
+    if let Some(runtime) = world.get_resource::<ScriptRuntime>() {
+        decompile_rhai_to_graph_with_backend(rhai_source, existing_graph, runtime.backend())
+    } else {
+        decompile_rhai_to_graph(rhai_source, existing_graph)
+    }
 }
 
 fn collect_runtime_diagnostics(
@@ -263,6 +280,18 @@ fn handle_vscript_compile(In(params): In<Option<Value>>, world: &mut World) -> B
         rhai_source: compiled.rhai_source,
         line_to_node: compiled.line_to_node,
         diagnostics: compiled.diagnostics,
+    })
+}
+
+fn handle_vscript_decompile(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
+    let params: VscriptDecompileParams = parse_some(params)?;
+    let decompiled =
+        decompile_with_world(world, &params.rhai_source, params.existing_graph.as_ref());
+    serialize_result(VscriptDecompileResult {
+        ok: decompiled.ok,
+        graph: decompiled.graph,
+        line_to_node: decompiled.line_to_node,
+        diagnostics: decompiled.diagnostics,
     })
 }
 
