@@ -5,6 +5,8 @@ import type {
 } from "../protocol/types";
 
 const HIDDEN_EDITOR_EXACT = new Set<string>([
+  "engine_navigation::behavior::BehaviorTrace",
+  "engine_navigation::agent::NavAgentState",
   "engine_core::guid::EntityGuid",
   "engine_scene::components::MeshPrimitive3d",
   "bevy_pbr::mesh_material::MeshMaterial3d",
@@ -251,6 +253,8 @@ const CURATED_DEFAULTS: Record<string, unknown> = {
   "glam::Vec4": [0, 0, 0, 0],
   "glam::Quat": [0, 0, 0, 1],
   "engine_navigation::NavSurface": { asset: null, show_mesh: true },
+  "engine_navigation::agent::NavAgent": { goal: null, speed: 2, radius: 0.3, snap_height: 1 },
+  "engine_navigation::behavior::BehaviorTree": { asset: null, repeat: false },
   "engine_vfx::components::VfxEmitter": {
     effect_uuid: null,
     effect_path: "",

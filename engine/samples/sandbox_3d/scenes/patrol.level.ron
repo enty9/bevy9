@@ -1,0 +1,69 @@
+(
+    schema_version: 1,
+    name: "Navigation patrol",
+    world_mode: "3d",
+    world: (resources: {}, entities: {
+        4294967294: (components: {
+            "engine_core::guid::EntityGuid": ("b27409a7-d858-4810-adbf-7dbb60c40ab1"),
+            "engine_scene::components::SceneEntity": (),
+            "bevy_ecs::name::Name": "Floor",
+            "engine_navigation::NavSurface": (asset: Some(("ca7a1196-dc62-44af-9a9f-f76ae054ef44")), show_mesh: true),
+            "engine_scene::components::MeshPrimitive3d": Cube(size: (12.0, 0.2, 12.0)),
+            "engine_scene::components::StandardMaterialDesc": (
+                base_color: Srgba((red: 0.2, green: 0.23, blue: 0.3, alpha: 1.0)), base_color_texture: None,
+                metallic: 0.0, perceptual_roughness: 0.8, emissive: (red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0),
+            ),
+        }),
+        4294967293: (components: {
+            "engine_core::guid::EntityGuid": ("b27409a7-d858-4810-adbf-7dbb60c40ab2"),
+            "engine_scene::components::SceneEntity": (),
+            "bevy_ecs::name::Name": "Patrol",
+            "bevy_ecs::hierarchy::ChildOf": (4294967294),
+            "bevy_transform::components::transform::Transform": (
+                translation: (-4.0, 0.1, 0.0), rotation: (0.0, 0.0, 0.0, 1.0), scale: (1.0, 1.0, 1.0),
+            ),
+            "engine_scene::components::MeshPrimitive3d": Sphere(radius: 0.45),
+            "engine_scene::components::StandardMaterialDesc": (
+                base_color: Srgba((red: 1.0, green: 0.85, blue: 0.1, alpha: 1.0)), base_color_texture: None,
+                metallic: 0.0, perceptual_roughness: 0.55, emissive: (red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0),
+            ),
+            "engine_navigation::agent::NavAgent": (goal: None, speed: 2.5, radius: 0.45, snap_height: 1.0),
+            "engine_navigation::behavior::BehaviorTree": (asset: Some(("ca7a1196-dc62-44af-9a9f-f76ae054ef45")), repeat: true),
+        }),
+        4294967292: (components: {
+            "engine_core::guid::EntityGuid": ("b27409a7-d858-4810-adbf-7dbb60c40ab3"),
+            "engine_scene::components::SceneEntity": (),
+            "bevy_ecs::name::Name": "Oncoming agent",
+            "bevy_ecs::hierarchy::ChildOf": (4294967294),
+            "bevy_transform::components::transform::Transform": (
+                translation: (4.0, 0.1, 0.0), rotation: (0.0, 0.0, 0.0, 1.0), scale: (1.0, 1.0, 1.0),
+            ),
+            "engine_scene::components::MeshPrimitive3d": Cube(size: (0.65, 0.65, 0.65)),
+            "engine_scene::components::StandardMaterialDesc": (
+                base_color: Srgba((red: 0.1, green: 0.8, blue: 0.95, alpha: 1.0)), base_color_texture: None,
+                metallic: 0.0, perceptual_roughness: 0.55, emissive: (red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0),
+            ),
+            "engine_navigation::agent::NavAgent": (goal: Some((-4.5, 0.1, 1.0)), speed: 2.5, radius: 0.45, snap_height: 1.0),
+        }),
+        4294967291: (components: {
+            "engine_core::guid::EntityGuid": ("b27409a7-d858-4810-adbf-7dbb60c40ab4"),
+            "engine_scene::components::SceneEntity": (),
+            "bevy_ecs::name::Name": "Camera",
+            "bevy_transform::components::transform::Transform": (
+                translation: (0.0, 8.0, 10.0), rotation: (-0.331, 0.0, 0.0, 0.944), scale: (1.0, 1.0, 1.0),
+            ),
+            "engine_scene::components::SceneCamera3d": (active: true, fov_degrees: 52.0),
+        }),
+        4294967290: (components: {
+            "engine_core::guid::EntityGuid": ("b27409a7-d858-4810-adbf-7dbb60c40ab5"),
+            "engine_scene::components::SceneEntity": (),
+            "bevy_ecs::name::Name": "Sun",
+            "bevy_transform::components::transform::Transform": (
+                translation: (4.0, 8.0, 5.0), rotation: (-0.4086679, 0.2983547, 0.14335296, 0.8505439), scale: (1.0, 1.0, 1.0),
+            ),
+            "engine_scene::components::SceneDirectionalLight": (
+                color: Srgba((red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)), illuminance: 12000.0, shadows_enabled: true,
+            ),
+        }),
+    }),
+)

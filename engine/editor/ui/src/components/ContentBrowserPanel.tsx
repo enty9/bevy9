@@ -84,6 +84,7 @@ const KIND_FILTERS: Array<{ id: AssetKind | "all"; label: string }> = [
   { id: "audio", label: "Audio" },
   { id: "vfx", label: "VFX" },
   { id: "nav_mesh", label: "Navigation" },
+  { id: "behavior_tree", label: "Behavior Trees" },
 ];
 
 function formatBytes(bytes: number): string {
@@ -109,6 +110,7 @@ function renderKindIcon(kind: AssetKind, size = 18) {
       return <Box size={size} className="cb-kind-icon kind-gltf" />;
     case "tilemap":
     case "nav_mesh":
+    case "behavior_tree":
       return <Grid2x2 size={size} className="cb-kind-icon kind-tilemap" />;
     case "prefab":
       return <Package size={size} className="cb-kind-icon kind-prefab" />;
@@ -137,6 +139,8 @@ function kindShortLabel(kind: AssetKind): string {
       return "TILE";
     case "nav_mesh":
       return "NAV";
+    case "behavior_tree":
+      return "TREE";
     case "prefab":
       return "PREFAB";
     case "scene":

@@ -110,7 +110,11 @@ fn choose_step(
         .cross(mesh.face_normal(leg.face))
         .normalize_or_zero();
     let length = distance.min(speed * dt);
-    let horizon = (3. * me.radius / speed).clamp(dt.min(1.), 1.);
+    // The agent brakes at this waypoint. Predicting a velocity beyond the end
+    // can make it orbit a reachable goal near a parked neighbor indefinitely.
+    let horizon = (3. * me.radius / speed)
+        .clamp(dt.min(1.), 1.)
+        .min(distance / speed);
     let mut best = Vec3::ZERO;
     let mut best_score = f32::INFINITY;
     for angle in [0_f32, 30., -30., 60., -60., 90., -90.] {
@@ -144,6 +148,9 @@ fn choose_step(
             let predicted = clearance(offset, (delta / dt - n.velocity) * horizon).sqrt();
             penalty = penalty.max((1. - predicted / (1.4 * r)).max(0.));
         }
+        if angle == 0. && length == distance && penalty.is_finite() {
+            return delta;
+        }
         let score = (1. - cos) + 3. * penalty;
         if score < best_score {
             best_score = score;
@@ -160,6 +167,7 @@ pub(crate) fn move_agents(
     time: Res<Time<Fixed>>,
     meshes: Res<Assets<NavMesh>>,
     surfaces: Query<&NavSurface>,
+    trees: Query<&crate::BehaviorTrace, With<crate::BehaviorTree>>,
     mut agents: Query<(
         Entity,
         Option<&ChildOf>,
@@ -200,7 +208,9 @@ pub(crate) fn move_agents(
         for i in 0..group.len() {
             let mut me = group[i];
             let (_, _, agent, mut transform, mut state) = agents.get_mut(me.entity).unwrap();
-            let goal = agent.goal;
+            let goal = trees
+                .get(me.entity)
+                .map_or(agent.goal, |trace| trace.intent);
             state.goal = goal;
             state.velocity = Vec3::ZERO;
             let Some(goal) = goal else {

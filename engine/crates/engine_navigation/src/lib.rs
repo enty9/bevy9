@@ -1,6 +1,7 @@
 //! Opt-in navigation surfaces shared by the editor host and the standalone player.
 
 pub mod agent;
+pub mod behavior;
 mod loader;
 mod mesh;
 
@@ -17,6 +18,7 @@ use bevy_transform::{
 use engine_core::AssetUuid;
 
 pub use agent::{MotionStatus, NavAgent, NavAgentState};
+pub use behavior::{BehaviorTrace, BehaviorTree, TreeStatus};
 pub use mesh::{BakeError, NavMesh};
 
 /// Fixed gameplay tick gated by the editor's Play/Pause/Step state.
@@ -56,14 +58,23 @@ impl Plugin for EngineNavigationPlugin {
         app.register_type::<NavSurface>()
             .register_type::<NavAgent>()
             .register_type::<NavAgentState>()
+            .register_type::<BehaviorTree>()
+            .register_type::<BehaviorTrace>()
+            .init_asset::<behavior::Program>()
+            .init_asset_loader::<behavior::TreeLoader>()
             .init_asset::<NavMesh>()
             .init_asset_loader::<loader::NavLoader>()
-            .add_systems(Update, bind_surfaces)
+            .add_systems(Update, (bind_surfaces, behavior::bind_trees))
             .configure_sets(
                 FixedUpdate,
                 NavigationSystems.in_set(engine_core::schedule::EngineFixedSet::Gameplay),
             )
-            .add_systems(FixedUpdate, agent::move_agents.in_set(NavigationSystems));
+            .add_systems(
+                FixedUpdate,
+                (behavior::tick_trees, agent::move_agents)
+                    .chain()
+                    .in_set(NavigationSystems),
+            );
         if self.editor {
             app.add_systems(
                 PostUpdate,

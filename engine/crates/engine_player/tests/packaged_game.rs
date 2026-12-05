@@ -124,10 +124,10 @@ fn standalone_binary_finds_sibling_package_from_an_unrelated_working_directory()
 #[test]
 fn packed_navigation_bakes_tile_layer_and_floor_geometry_by_uuid() {
     use bevy::math::Vec3;
-    use engine_navigation::{NavMesh, NavSurface};
+    use engine_navigation::{BehaviorTrace, NavMesh, NavSurface, TreeStatus};
     for (sample, scene, start, end) in [
         ("sandbox_2d", "tilemap_and_clips", Vec3::new(-80., 16., 0.), Vec3::new(80.,16.,0.)),
-        ("sandbox_3d", "main", Vec3::new(-5.,0.1,3.), Vec3::new(5.,0.1,-3.)),
+        ("sandbox_3d", "patrol", Vec3::new(-5.,0.1,3.), Vec3::new(5.,0.1,-3.)),
     ] {
         let dir = package(sample);
         let (mut manifest, _) = engine_core::ProjectManifest::load_from_dir(dir.path()).unwrap();
@@ -135,6 +135,7 @@ fn packed_navigation_bakes_tile_layer_and_floor_geometry_by_uuid() {
         manifest.defaults.navigation.enabled = true;
         manifest.save_to_file(dir.path().join("project.toml")).unwrap();
         let mut app = engine_player::build_game(dir.path(), true, None).unwrap();
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(Duration::ZERO));
         let mut surfaces = app.world_mut().query::<&NavSurface>();
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
@@ -148,6 +149,27 @@ fn packed_navigation_bakes_tile_layer_and_floor_geometry_by_uuid() {
             assert!(Instant::now() < deadline, "timed out baking navigation from {sample} package");
             thread::sleep(Duration::from_millis(5));
         }
+        let mut traces = app.world_mut().query::<&BehaviorTrace>();
+        // Asset readiness is asynchronous. Once running, verify behavior using a
+        // bounded number of exact fixed ticks, independent of host speed.
+        while traces.single(app.world()).unwrap().status == TreeStatus::WaitingForAsset {
+            app.update();
+            app.world_mut().run_schedule(bevy::app::FixedUpdate);
+            assert!(Instant::now() < deadline, "tree failed to load from {sample}");
+            thread::sleep(Duration::from_millis(1));
+        }
+        let mut saw_wait = false;
+        let mut saw_fallback = false;
+        for _ in 0..2048 {
+            app.world_mut().run_schedule(bevy::app::FixedUpdate);
+            let trace = traces.single(app.world()).unwrap();
+            saw_wait |= trace.active_node.ends_with("Wait");
+            saw_fallback |= trace.active_node.contains("Selector[1]");
+            if trace.status == TreeStatus::Success { break; }
+        }
+        assert_eq!(traces.single(app.world()).unwrap().status, TreeStatus::Success, "{sample}");
+        assert!(saw_wait);
+        if sample == "sandbox_2d" { assert!(saw_fallback, "blocked tile must select the alternative target"); }
     }
 }
 

@@ -394,6 +394,7 @@ export type AssetKind =
   | "material"
   | "vfx"
   | "nav_mesh"
+  | "behavior_tree"
   | "unknown";
 
 export type TextureFilterMode = "linear" | "nearest";

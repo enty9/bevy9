@@ -40,6 +40,7 @@ import { defaultAnimation, SPRITE_ANIMATION, type SpriteAnimation } from "../lib
 import { readAssetUuidValue, SchemaField, type SceneEntityOption } from "./SchemaField";
 import { SpriteAnimationEditor } from "./SpriteAnimationEditor";
 import { ModelAnimationEditor } from "./ModelAnimationEditor";
+import { BehaviorDebugger } from "./BehaviorDebugger";
 import { MODEL_ANIMATION, defaultModelGraph, type ModelAnimation } from "../lib/modelAnimation";
 
 interface InspectorPanelProps {
@@ -605,6 +606,9 @@ export function InspectorPanel({
         </div>
       ) : (
         <div ref={inspectorBodyRef} className="panel-body inspector-body">
+          {pieActive && brpClient && selectedNode.components.includes("engine_navigation::behavior::BehaviorTree") && (
+            <BehaviorDebugger key={selectedNode.entity_bits} client={brpClient} entity={selectedNode.entity_bits} />
+          )}
           <div className="inspector-entity-card">
             <div className="inspector-entity-top">
               <strong className="inspector-entity-name">{selectedNode.name}</strong>

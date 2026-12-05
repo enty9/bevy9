@@ -1,0 +1,7 @@
+(
+    schema_version: 1,
+    uuid: ("ca7a1196-dc62-44af-9a9f-f76ae054ef45"),
+    kind: behavior_tree,
+    source_hash: "d88c1be4f7e04f75e50d5d8e70b66109944b0c9687f86b43c549cebaaa76f3a1",
+    tags: [], dependencies: [], import_settings: (kind: "generic"),
+)

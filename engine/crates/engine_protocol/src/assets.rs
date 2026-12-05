@@ -27,6 +27,8 @@ pub enum AssetKind {
     Vfx,
     /// Local 2D or 3D walkable surface (`.nav.ron`).
     NavMesh,
+    /// Gameplay behavior tree (`.btree.ron`).
+    BehaviorTree,
     /// Unrecognized or generic project file.
     #[default]
     Unknown,
@@ -160,6 +162,7 @@ impl AssetImportSettings {
             | AssetKind::Audio
             | AssetKind::Vfx
             | AssetKind::NavMesh
+            | AssetKind::BehaviorTree
             | AssetKind::Unknown => Self::Generic,
         }
     }

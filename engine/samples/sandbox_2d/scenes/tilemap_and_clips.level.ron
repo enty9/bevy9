@@ -45,6 +45,30 @@
                 ),
                 "engine_scene::components::SceneCamera2d": (active: true, scale: 0.6),
             }),
+            4294967291: (components: {
+                "engine_core::guid::EntityGuid": ("20000000-0000-4000-8000-000000000084"),
+                "engine_scene::components::SceneEntity": (),
+                "bevy_ecs::hierarchy::ChildOf": (4294967294),
+                "bevy_ecs::name::Name": "Patrol",
+                "bevy_transform::components::transform::Transform": (
+                    translation: (-80.0, 16.0, 0.0), rotation: (0.0, 0.0, 0.0, 1.0), scale: (1.0, 1.0, 1.0),
+                ),
+                "engine_navigation::agent::NavAgent": (goal: None, speed: 80.0, radius: 5.0, snap_height: 1.0),
+                "engine_navigation::behavior::BehaviorTree": (asset: Some(("8bbfc7ed-b7fd-40a6-b4e2-9816b1360842")), repeat: true),
+            }),
+            4294967290: (components: {
+                "engine_core::guid::EntityGuid": ("20000000-0000-4000-8000-000000000085"),
+                "engine_scene::components::SceneEntity": (),
+                "bevy_ecs::hierarchy::ChildOf": (4294967291),
+                "bevy_ecs::name::Name": "Patrol marker",
+                "bevy_transform::components::transform::Transform": (
+                    translation: (0.0, 0.0, 2.0), rotation: (0.0, 0.0, 0.0, 1.0), scale: (1.0, 1.0, 1.0),
+                ),
+                "engine_scene::components::SpriteDesc": (
+                    texture: None, atlas_index: None, custom_size: Some((10.0, 10.0)), flip_x: false, flip_y: false,
+                    color: Srgba((red: 1.0, green: 0.95, blue: 0.2, alpha: 1.0)),
+                ),
+            }),
         },
     ),
 )

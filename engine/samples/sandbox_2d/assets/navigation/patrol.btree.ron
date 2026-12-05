@@ -1,0 +1,10 @@
+(
+    schema_version: 1,
+    root: Sequence([
+        // The first destination is a solid tile: fall back to the eastern aisle.
+        Selector([MoveTo((-48.0, 16.0, 0.0)), MoveTo((80.0, 16.0, 0.0))]),
+        Wait(0.75),
+        MoveTo((-80.0, 16.0, 0.0)),
+        Wait(0.75),
+    ]),
+)

@@ -1275,6 +1275,7 @@ fn handle_asset_spawn_in_viewport(In(params): In<Option<Value>>, world: &mut Wor
         }
         AssetKind::Scene
         | AssetKind::NavMesh
+        | AssetKind::BehaviorTree
         | AssetKind::Script
         | AssetKind::Material
         | AssetKind::Audio

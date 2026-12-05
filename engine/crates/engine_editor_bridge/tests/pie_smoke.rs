@@ -307,6 +307,7 @@ fn setup_full_pie_app(
         let paths = ProjectManifest::new("PIE Smoke", WorldMode::Mode3D).resolve_paths(root);
         let shared =
             SharedAssetRegistry::new(paths.assets_dir.clone(), Some(paths.scenes_dir.clone()));
+        engine_assets::register_uuid_asset_source(&mut app, shared.clone());
         app.insert_resource(paths).insert_resource(shared);
     }
 
@@ -417,6 +418,54 @@ fn gltf_blend_graph_samples_bones_and_dispatches_markers_in_pie() {
     assert_eq!(scripts.single(app.world()).unwrap().properties.get_int("hits"), Some(0));
     assert!(app.world().get_entity(tip).is_err());
     assert!(audio.lock().unwrap().active_voices.is_empty());
+}
+
+#[test]
+fn navigation_patrol_steps_freezes_reports_active_leaf_and_restores() {
+    use engine_navigation::{BehaviorTrace, EngineNavigationPlugin, TreeStatus};
+    let temp = TempDirGuard::new("pie_patrol");
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../samples/sandbox_3d/assets/navigation");
+    for file in ["floor.nav.ron", "patrol.btree.ron"] {
+        for name in [file.to_owned(), format!("{file}.b9meta")] {
+            fs::copy(src.join(&name),temp.path.join("assets").join(name)).unwrap();
+        }
+    }
+    let port = allocate_free_port();
+    let mut app = setup_full_pie_app(Some(port),false,Some(&temp.path),None);
+    app.add_plugins(EngineNavigationPlugin { editor: true });
+    app.world().resource::<bevy_ecs::reflect::AppTypeRegistry>().write().register_derived_types();
+    load_level_from_str(app.world_mut(), include_str!("../../../samples/sandbox_3d/scenes/patrol.level.ron")).unwrap();
+    let mut patrol = app.world_mut().query_filtered::<Entity, With<BehaviorTrace>>();
+    let e = patrol.single(app.world()).unwrap();
+    let position = |app: &App,e| app.world().get::<Transform>(e).unwrap().translation;
+    let origin = position(&app,e);
+    app.update();
+    app.world_mut().run_schedule(FixedUpdate);
+    assert_eq!(position(&app,e),origin);
+    PieController::play(app.world_mut()).unwrap();
+    let deadline = Instant::now()+Duration::from_secs(5);
+    while position(&app,e) == origin {
+        assert!(Instant::now()<deadline,"patrol failed to start");
+        app.update();
+        thread::sleep(Duration::from_millis(2));
+    }
+    PieController::pause(app.world_mut()).unwrap();
+    let frozen = position(&app,e);
+    let trace_path = "engine_navigation::behavior::BehaviorTrace";
+    let reply = call_brp_raw(&mut app,port,"world.get_components",Some(json!({"entity":e.to_bits(),"components":[trace_path],"strict":false})));
+    assert_eq!(reply["result"]["components"][trace_path]["active_node"],"Sequence[0] / MoveTo", "{reply}");
+    assert_eq!(reply["result"]["components"][trace_path]["status"],"Running");
+    app.world_mut().run_schedule(FixedUpdate);
+    assert_eq!(position(&app,e),frozen);
+    PieController::step(app.world_mut(),3).unwrap();
+    assert_ne!(position(&app,e),frozen);
+    PieController::stop(app.world_mut()).unwrap();
+    app.update();
+    let restored = patrol.single(app.world()).unwrap();
+    assert_eq!(position(&app,restored),origin);
+    let trace = app.world().get::<BehaviorTrace>(restored).unwrap();
+    assert_eq!(trace.status,TreeStatus::WaitingForAsset);
+    assert!(trace.active_node.is_empty());
 }
 
 #[test]
