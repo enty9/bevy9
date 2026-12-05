@@ -241,6 +241,7 @@ fn render_asset_thumbnail(job: &ThumbnailJob) -> RgbaImage {
         | AssetKind::Script
         | AssetKind::Material
         | AssetKind::Audio
+        | AssetKind::Vfx
         | AssetKind::Unknown => render_badge_thumbnail(job.kind),
     }
 }
@@ -535,6 +536,7 @@ fn render_badge_thumbnail(kind: AssetKind) -> RgbaImage {
         AssetKind::Script => Rgba([234, 120, 168, 255]),
         AssetKind::Material => Rgba([196, 144, 248, 255]),
         AssetKind::Audio => Rgba([93, 214, 202, 255]),
+        AssetKind::Vfx => Rgba([255, 148, 66, 255]),
         AssetKind::Unknown => Rgba([142, 150, 165, 255]),
     };
 
@@ -580,6 +582,26 @@ fn render_badge_thumbnail(kind: AssetKind) -> RgbaImage {
                 mid + 28,
                 mid + 28,
                 Rgba([92, 214, 248, 200]),
+            );
+        }
+        AssetKind::Vfx => {
+            fill_rect(&mut canvas, mid - 6, mid - 26, mid + 6, mid + 26, accent);
+            fill_rect(&mut canvas, mid - 26, mid - 6, mid + 26, mid + 6, accent);
+            fill_rect(
+                &mut canvas,
+                mid - 16,
+                mid - 16,
+                mid + 16,
+                mid + 16,
+                Rgba([255, 224, 130, 255]),
+            );
+            fill_rect(
+                &mut canvas,
+                mid - 6,
+                mid - 6,
+                mid + 6,
+                mid + 6,
+                Rgba([255, 250, 225, 255]),
             );
         }
         _ => {

@@ -29,6 +29,7 @@ use engine_input::{EngineInputPlugin, InputContexts, InputDomain, ProjectInputMa
 use engine_physics::{CollisionLayers, DefaultCollisionLayers, EnginePhysicsPlugin};
 use engine_scene::{load_level_from_str, EngineScenePlugin};
 use engine_scripting::{EngineScriptingPlugin, ScriptExecutionOptions, ScriptHotReloadConfig};
+use engine_vfx::{EngineVfxPlugin, VfxOptions};
 
 /// Loads a distribution directory and constructs its windowed or headless simulation.
 pub fn build_game(dir: &Path, headless: bool, max_frames: Option<u32>) -> anyhow::Result<App> {
@@ -111,6 +112,12 @@ pub fn build_game_with_plugins(
         })
         .insert_resource(ScriptExecutionOptions::gameplay())
         .insert_resource(ScriptHotReloadConfig::disabled())
+        .insert_resource(VfxOptions::from_settings(
+            manifest.defaults.vfx,
+            true,
+            false,
+            false,
+        ))
         .insert_resource(manifest.clone())
         .add_plugins((
             EngineCorePlugin,
@@ -119,6 +126,7 @@ pub fn build_game_with_plugins(
             EngineInputPlugin,
             EnginePhysicsPlugin,
             EngineAudioPlugin,
+            EngineVfxPlugin,
         ));
     engine_sdk::install(&mut app, plugins, false)?;
     app.add_plugins(EngineScriptingPlugin);

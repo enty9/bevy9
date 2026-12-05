@@ -5,6 +5,7 @@ pub mod audio_graph;
 pub mod ipc;
 pub mod pie;
 pub mod rpc;
+pub mod vfx;
 pub mod viewport;
 pub mod vscript;
 
@@ -57,6 +58,15 @@ pub mod prelude {
             METHOD_PREFAB_APPLY, METHOD_PREFAB_LIST, METHOD_PREFAB_REVERT, METHOD_PREFAB_SAVE,
             METHOD_PREFAB_SPAWN, METHOD_SCENE_LOAD, METHOD_SCENE_NEW, METHOD_SCENE_SAVE,
             METHOD_VIEWPORT_SET_MODE, METHOD_WORLD_TREE,
+        },
+        vfx::{
+            CollisionPlane, ColorGradient, ColorGradientStop, FloatCurve, FloatCurveKey,
+            VfxBlendMode, VfxBurstParams, VfxBurstResult, VfxEffectSpec, VfxEmitterSpec,
+            VfxLoadParams, VfxLoadResult, VfxModuleSpec, VfxPreviewParams, VfxPreviewParticle,
+            VfxPreviewResult, VfxSaveParams, VfxSaveResult, VfxSimSpace, VfxSpace, VfxSpawnShape,
+            VfxStatsResult, VfxValidateParams, VfxValidateResult, VfxValidationError,
+            METHOD_VFX_BURST, METHOD_VFX_LOAD, METHOD_VFX_PREVIEW, METHOD_VFX_SAVE,
+            METHOD_VFX_STATS, METHOD_VFX_VALIDATE, VFX_EFFECT_VERSION, VFX_FILE_SUFFIX,
         },
         viewport::{
             decode_viewport_frame, encode_viewport_frame, GizmoMode, GizmoSnapConfig, GizmoSpace,
@@ -921,5 +931,48 @@ mod tests {
         let set_param_back: AudioGraphSetParamParams =
             serde_json::from_str(&serde_json::to_string(&set_param).unwrap()).unwrap();
         assert_eq!(set_param_back, set_param);
+    }
+
+    #[test]
+    fn vfx_wire_types_match_typescript_contract() {
+        assert_eq!(serde_json::to_string(&VfxSpace::Mode3D).unwrap(), "\"3d\"");
+        assert_eq!(serde_json::to_string(&VfxSpace::Mode2D).unwrap(), "\"2d\"");
+        assert_eq!(serde_json::to_string(&AssetKind::Vfx).unwrap(), "\"vfx\"");
+        assert_eq!(
+            serde_json::to_string(&EntityPresetKind::VfxEmitter).unwrap(),
+            "\"vfx_emitter\""
+        );
+        assert_eq!(
+            serde_json::to_string(&EntityPresetKind::PointLight2d).unwrap(),
+            "\"point_light2d\""
+        );
+        assert_eq!(
+            serde_json::to_string(&EntityPresetKind::SpotLight2d).unwrap(),
+            "\"spot_light2d\""
+        );
+        assert_eq!(
+            serde_json::to_string(&EntityPresetKind::DirectionalLight2d).unwrap(),
+            "\"directional_light2d\""
+        );
+        assert_eq!(
+            serde_json::to_string(&EntityPresetKind::ShadowCaster2d).unwrap(),
+            "\"shadow_caster2d\""
+        );
+        let circle = VfxSpawnShape::Circle2D {
+            radius: 32.0,
+            edge_only: true,
+        };
+        let circle_json = serde_json::to_value(&circle).unwrap();
+        assert_eq!(circle_json["kind"], "circle_2d");
+
+        for spec in [
+            VfxEffectSpec::starter_sparks_3d(),
+            VfxEffectSpec::starter_fire_3d(),
+            VfxEffectSpec::starter_sparks_2d(),
+        ] {
+            let encoded = serde_json::to_string(&spec).unwrap();
+            let decoded: VfxEffectSpec = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(decoded, spec);
+        }
     }
 }

@@ -103,6 +103,7 @@ pub fn build_remote_plugin() -> RemotePlugin {
         .with_method_main(METHOD_ASSET_RESCAN, handle_asset_rescan);
     let remote = crate::gameplay::register(crate::tilemaps::register(remote));
     let remote = crate::audio_graph::register(crate::vscript::register(remote));
+    let remote = crate::vfx::register(remote);
     crate::pie::register(remote)
 }
 
@@ -1254,6 +1255,23 @@ fn handle_asset_spawn_in_viewport(In(params): In<Option<Value>>, world: &mut Wor
                 spawn_prefab_from_file(world, &abs_path, &key, None, Some(pos))
                     .map_err(BrpError::internal)?;
             (entity, guid, format!("Spawn Prefab {stem}"))
+        }
+        AssetKind::Vfx => {
+            let guid = EntityGuid::new();
+            let entity = world
+                .spawn((
+                    SceneEntity,
+                    guid,
+                    Name::new(stem.clone()),
+                    Transform::from_translation(pos),
+                    Visibility::default(),
+                    engine_vfx::VfxEmitter {
+                        effect_uuid: Some(params.uuid),
+                        ..Default::default()
+                    },
+                ))
+                .id();
+            (entity, guid, format!("Spawn VFX {stem}"))
         }
         AssetKind::Scene
         | AssetKind::Script

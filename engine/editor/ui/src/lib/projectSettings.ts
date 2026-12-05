@@ -16,11 +16,26 @@ export type AudioProjectSettings = Record<Bus, BusSettings> & {
   backend?: AudioBackendKind;
 };
 
+export interface VfxProjectSettings {
+  enabled: boolean;
+  lighting_2d: boolean;
+  max_particles_per_emitter: number;
+  shadow_ray_steps: number;
+}
+
+export const DEFAULT_VFX_PROJECT_SETTINGS: VfxProjectSettings = {
+  enabled: false,
+  lighting_2d: false,
+  max_particles_per_emitter: 65536,
+  shadow_ray_steps: 48,
+};
+
 export interface ProjectSettings {
   project: { default_mode: WorldMode; startup_scene: string; input_mapping?: string };
   render: { profile: RenderProfile };
   physics: { memberships: number; filter: number };
   audio: AudioProjectSettings;
+  vfx?: VfxProjectSettings;
 }
 
 export function loadProjectSettings(root: string): Promise<ProjectSettings> {

@@ -63,6 +63,10 @@ use bevy_ecs::{
 };
 use bevy_transform::components::Transform;
 use engine_audio::{AudioEmitter, AudioGraphEmitter, AudioListener, ReverbVolume};
+use engine_vfx::{
+    DirectionalLight2d, Lighting2dSettings, NormalMap2d, PointLight2d, ShadowCaster2d,
+    SpotLight2d, VfxEmitter,
+};
 use engine_core::{schedule::EngineSet, AssetUuid, EntityGuid, WorldMode};
 use engine_physics::{
     CharacterController2D, CharacterController3D, Collider2D, Collider3D, CollisionLayers,
@@ -117,6 +121,7 @@ impl Plugin for EngineScenePlugin {
             .register_type::<SceneCameraActivationPolicy>();
         engine_physics::register_components(app);
         engine_audio::register_components(app);
+        engine_vfx::register_components(app);
         sprite_animation::register(app);
         model_animation::register(app);
 
@@ -181,7 +186,14 @@ impl Plugin for EngineScenePlugin {
             .allow::<AudioEmitter>()
             .allow::<AudioGraphEmitter>()
             .allow::<ReverbVolume>()
-            .allow::<AudioListener>();
+            .allow::<AudioListener>()
+            .allow::<VfxEmitter>()
+            .allow::<Lighting2dSettings>()
+            .allow::<PointLight2d>()
+            .allow::<SpotLight2d>()
+            .allow::<DirectionalLight2d>()
+            .allow::<ShadowCaster2d>()
+            .allow::<NormalMap2d>();
         app.insert_resource(filter);
 
         app.add_systems(

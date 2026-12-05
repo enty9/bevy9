@@ -36,6 +36,7 @@ use engine_protocol::ViewportCameraMode;
 use engine_render::{EngineRenderPlugin, ViewportConfig};
 use engine_scene::{load_level_from_file, EngineScenePlugin, SceneCameraActivationPolicy};
 use engine_scripting::{EngineScriptingPlugin, ScriptExecutionOptions};
+use engine_vfx::{EngineVfxPlugin, VfxOptions};
 
 /// Execution mode for `engine_runtime`.
 #[derive(ValueEnum, Resource, Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -354,12 +355,19 @@ pub fn build_app_with_plugins(
     } else {
         ScriptExecutionOptions::gameplay()
     });
+    app.insert_resource(VfxOptions::from_settings(
+        manifest.defaults.vfx,
+        mode != RuntimeMode::Editor,
+        mode == RuntimeMode::Editor,
+        mode == RuntimeMode::Editor && !options.headless_graphics,
+    ));
     app.add_plugins((
         EngineAssetsPlugin,
         EngineScenePlugin,
         EngineInputPlugin,
         EnginePhysicsPlugin,
         EngineAudioPlugin,
+        EngineVfxPlugin,
     ));
     engine_sdk::install(&mut app, plugins, mode == RuntimeMode::Editor)?;
     app.add_plugins(EngineScriptingPlugin);

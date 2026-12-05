@@ -55,6 +55,7 @@ const PRESET_GROUPS: PresetGroup[] = [
       { kind: "directional_light", label: "Directional Light" },
       { kind: "point_light", label: "Point Light" },
       { kind: "camera3d", label: "Camera 3D" },
+      { kind: "vfx_emitter", label: "VFX Emitter" },
     ],
   },
   {
@@ -64,6 +65,10 @@ const PRESET_GROUPS: PresetGroup[] = [
       { kind: "quad2d", label: "Quad 2D" },
       { kind: "circle2d", label: "Circle 2D" },
       { kind: "camera2d", label: "Camera 2D" },
+      { kind: "point_light2d", label: "Point Light 2D" },
+      { kind: "spot_light2d", label: "Spot Light 2D" },
+      { kind: "directional_light2d", label: "Directional Light 2D" },
+      { kind: "shadow_caster2d", label: "Shadow Caster 2D" },
     ],
   },
 ];

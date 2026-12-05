@@ -13,6 +13,8 @@ pub struct RuntimeDefaults {
     pub physics: PhysicsSettings,
     /// Initial mixer controls (live controls may override them).
     pub audio: AudioSettings,
+    /// GPU particle VFX and 2D dynamic lighting subsystem defaults.
+    pub vfx: VfxSettings,
 }
 
 /// Rendering configuration.
@@ -144,9 +146,96 @@ impl AudioSettings {
     }
 }
 
+/// Minimum allowed per-emitter GPU particle capacity in `project.toml`.
+pub const MIN_VFX_MAX_PARTICLES: u32 = 64;
+/// Maximum allowed per-emitter GPU particle capacity in `project.toml`.
+pub const MAX_VFX_MAX_PARTICLES: u32 = 1_048_576;
+/// Minimum allowed 2D soft-shadow raymarch step count in `project.toml`.
+pub const MIN_LIGHTING_2D_SHADOW_STEPS: u32 = 8;
+/// Maximum allowed 2D soft-shadow raymarch step count in `project.toml`.
+pub const MAX_LIGHTING_2D_SHADOW_STEPS: u32 = 256;
+
+/// Project defaults for the Stage 10.1 GPU VFX and 2D lighting subsystem (`[vfx]`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VfxSettings {
+    /// Enables GPU compute particle simulation and rendering (`engine_vfx`).
+    pub enabled: bool,
+    /// Enables the 2D lighting, normal-map G-buffer, and soft 2D shadow pass on 2D cameras.
+    pub lighting_2d: bool,
+    /// Upper cap on GPU particle buffer capacity allocated per emitter (`64..=1_048_576`).
+    pub max_particles_per_emitter: u32,
+    /// Raymarch step budget for soft-penumbra 2D shadows (`8..=256`).
+    pub shadow_ray_steps: u32,
+}
+
+impl Default for VfxSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            lighting_2d: false,
+            max_particles_per_emitter: 65_536,
+            shadow_ray_steps: 48,
+        }
+    }
+}
+
+impl VfxSettings {
+    /// Rejects capacities or shadow step counts outside supported GPU bounds.
+    pub fn validate(&self) -> Result<(), String> {
+        if !(MIN_VFX_MAX_PARTICLES..=MAX_VFX_MAX_PARTICLES)
+            .contains(&self.max_particles_per_emitter)
+        {
+            return Err(format!(
+                "vfx.max_particles_per_emitter must be between {MIN_VFX_MAX_PARTICLES} and {MAX_VFX_MAX_PARTICLES}"
+            ));
+        }
+        if !(MIN_LIGHTING_2D_SHADOW_STEPS..=MAX_LIGHTING_2D_SHADOW_STEPS)
+            .contains(&self.shadow_ray_steps)
+        {
+            return Err(format!(
+                "vfx.shadow_ray_steps must be between {MIN_LIGHTING_2D_SHADOW_STEPS} and {MAX_LIGHTING_2D_SHADOW_STEPS}"
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vfx_settings_default_and_validate() {
+        let legacy: RuntimeDefaults = toml::from_str("").expect("empty defaults should parse");
+        assert!(!legacy.vfx.enabled);
+        assert!(!legacy.vfx.lighting_2d);
+        assert_eq!(legacy.vfx.max_particles_per_emitter, 65_536);
+        assert_eq!(legacy.vfx.shadow_ray_steps, 48);
+        assert!(legacy.vfx.validate().is_ok());
+
+        let parsed: RuntimeDefaults = toml::from_str(
+            "[vfx]\nenabled = true\nlighting_2d = true\nmax_particles_per_emitter = 131072\nshadow_ray_steps = 64\n",
+        )
+        .expect("vfx table should parse");
+        assert!(parsed.vfx.enabled);
+        assert!(parsed.vfx.lighting_2d);
+        assert_eq!(parsed.vfx.max_particles_per_emitter, 131_072);
+        assert_eq!(parsed.vfx.shadow_ray_steps, 64);
+        assert!(parsed.vfx.validate().is_ok());
+
+        let invalid_cap = VfxSettings {
+            max_particles_per_emitter: 8,
+            ..Default::default()
+        };
+        assert!(invalid_cap.validate().is_err());
+
+        let invalid_steps = VfxSettings {
+            shadow_ray_steps: 512,
+            ..Default::default()
+        };
+        assert!(invalid_steps.validate().is_err());
+    }
 
     #[test]
     fn audio_backend_defaults_to_kira_and_roundtrips_json() {

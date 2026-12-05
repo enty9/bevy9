@@ -7,6 +7,9 @@ use bevy_math::{Vec2, Vec3};
 use bevy_transform::components::Transform;
 use engine_core::EntityGuid;
 use engine_protocol::EntityPresetKind;
+use engine_vfx::{
+    DirectionalLight2d, PointLight2d, ShadowCaster2d, SpotLight2d, VfxEmitter,
+};
 
 use crate::components::{
     ColorMaterialDesc, MeshPrimitive2d, MeshPrimitive3d, SceneCamera2d, SceneCamera3d,
@@ -28,6 +31,11 @@ pub const fn default_preset_name(preset: EntityPresetKind) -> &'static str {
         EntityPresetKind::Quad2d => "Quad 2D",
         EntityPresetKind::Circle2d => "Circle 2D",
         EntityPresetKind::Camera2d => "Camera 2D",
+        EntityPresetKind::VfxEmitter => "VFX Emitter",
+        EntityPresetKind::PointLight2d => "Point Light 2D",
+        EntityPresetKind::SpotLight2d => "Spot Light 2D",
+        EntityPresetKind::DirectionalLight2d => "Directional Light 2D",
+        EntityPresetKind::ShadowCaster2d => "Shadow Caster 2D",
     }
 }
 
@@ -120,6 +128,21 @@ pub fn spawn_preset(
         }
         EntityPresetKind::Camera2d => {
             entity_mut.insert(SceneCamera2d::default());
+        }
+        EntityPresetKind::VfxEmitter => {
+            entity_mut.insert(VfxEmitter::default());
+        }
+        EntityPresetKind::PointLight2d => {
+            entity_mut.insert(PointLight2d::default());
+        }
+        EntityPresetKind::SpotLight2d => {
+            entity_mut.insert(SpotLight2d::default());
+        }
+        EntityPresetKind::DirectionalLight2d => {
+            entity_mut.insert(DirectionalLight2d::default());
+        }
+        EntityPresetKind::ShadowCaster2d => {
+            entity_mut.insert(ShadowCaster2d::default());
         }
     }
 

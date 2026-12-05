@@ -38,6 +38,7 @@ import {
 import { pickImportAssetFiles } from "../lib/tauriBridge";
 import { isEditableModel } from "../lib/modelTabs";
 import { isAudioGraphPath, normalizeAudioGraphPath } from "../lib/audioGraph";
+import { isVfxPath, normalizeVfxPath } from "../lib/vfx";
 import { normalizeVisualScriptPath } from "../lib/visualScript";
 import { BrpRpcError, type BrpClient } from "../protocol/brpClient";
 import type {
@@ -59,6 +60,9 @@ interface ContentBrowserPanelProps {
   onCreateAudioGraph?: (graphPath: string) => void;
   onEditAudioGraph?: (graphPath: string) => void;
   openAudioGraphPaths?: string[];
+  onCreateVfx?: (vfxPath: string) => void;
+  onEditVfx?: (vfxPath: string) => void;
+  openVfxPaths?: string[];
   snapshot: AssetRegistrySnapshot | null;
   currentFolder: string;
   onChangeFolder: (folder: string) => void;
@@ -78,6 +82,7 @@ const KIND_FILTERS: Array<{ id: AssetKind | "all"; label: string }> = [
   { id: "scene", label: "Scenes" },
   { id: "script", label: "Scripts" },
   { id: "audio", label: "Audio" },
+  { id: "vfx", label: "VFX" },
 ];
 
 function formatBytes(bytes: number): string {
@@ -113,6 +118,8 @@ function renderKindIcon(kind: AssetKind, size = 18) {
       return <Sparkles size={size} className="cb-kind-icon kind-material" />;
     case "audio":
       return <Music2 size={size} className="cb-kind-icon kind-audio" />;
+    case "vfx":
+      return <Sparkles size={size} className="cb-kind-icon kind-vfx" />;
     case "unknown":
       return <Box size={size} className="cb-kind-icon" />;
   }
@@ -136,6 +143,8 @@ function kindShortLabel(kind: AssetKind): string {
       return "MAT";
     case "audio":
       return "AUDIO";
+    case "vfx":
+      return "VFX";
     case "unknown":
       return "FILE";
   }
@@ -152,6 +161,9 @@ export function ContentBrowserPanel({
   onCreateAudioGraph,
   onEditAudioGraph,
   openAudioGraphPaths = [],
+  onCreateVfx,
+  onEditVfx,
+  openVfxPaths = [],
   snapshot,
   currentFolder,
   onChangeFolder,
@@ -171,6 +183,7 @@ export function ContentBrowserPanel({
   const [modelName, setModelName] = useState<string | null>(null);
   const [scriptName, setScriptName] = useState<string | null>(null);
   const [audioGraphName, setAudioGraphName] = useState<string | null>(null);
+  const [vfxName, setVfxName] = useState<string | null>(null);
   const [newFolderName, setNewFolderName] = useState("");
   const [renamePath, setRenamePath] = useState("");
   const [tagsDraft, setTagsDraft] = useState("");
@@ -260,11 +273,31 @@ export function ContentBrowserPanel({
     onCreateAudioGraph(normalized);
   }
 
+  function createVfx() {
+    if (!onCreateVfx || vfxName === null) return;
+    const defaultFolder = currentFolder || "vfx";
+    const raw = vfxName.trim();
+    const withExt = raw.toLowerCase().endsWith(".vfx.ron") ? raw : `${raw}.vfx.ron`;
+    const combined = withExt.includes("/") ? withExt : `${defaultFolder}/${withExt}`;
+    const normalized = normalizeVfxPath(combined);
+    if (!normalized) {
+      setActionError("Enter a valid VFX effect name (e.g. sparks) without '..' or invalid characters.");
+      return;
+    }
+    setActionError(null);
+    setVfxName(null);
+    onCreateVfx(normalized);
+  }
+
   function selectAsset(asset: AssetRecord) {
     setSelectedUuid(asset.uuid);
   }
 
   function activateAsset(asset: AssetRecord) {
+    if (asset.kind === "vfx" || isVfxPath(asset.relative_path)) {
+      onEditVfx?.(asset.relative_path);
+      return;
+    }
     if (isAudioGraphPath(asset.relative_path)) {
       onEditAudioGraph?.(asset.relative_path);
       return;
@@ -295,6 +328,7 @@ export function ContentBrowserPanel({
     setModelName(null);
     setScriptName(null);
     setAudioGraphName(null);
+    setVfxName(null);
     setNewFolderOpen(false);
   }, [snapshot?.root_dir]);
 
@@ -593,12 +627,28 @@ export function ContentBrowserPanel({
           <button
             type="button"
             className="ghost-btn"
+            disabled={!onCreateVfx || !snapshot || busyAction}
+            title="Create a new GPU VFX particle effect (.vfx.ron)"
+            onClick={() => {
+              setNewFolderOpen(false);
+              setModelName(null);
+              setScriptName(null);
+              setAudioGraphName(null);
+              setVfxName((prev) => (prev === null ? "new_effect" : null));
+            }}
+          >
+            <Sparkles size={13} /> New VFX
+          </button>
+          <button
+            type="button"
+            className="ghost-btn"
             disabled={!onCreateAudioGraph || !snapshot || busyAction}
             title="Create a new Firewheel DSP audio graph (.agraph.ron)"
             onClick={() => {
               setNewFolderOpen(false);
               setModelName(null);
               setScriptName(null);
+              setVfxName(null);
               setAudioGraphName((prev) => (prev === null ? "new_audio_graph" : null));
             }}
           >
@@ -799,6 +849,36 @@ export function ContentBrowserPanel({
         </form>
       )}
 
+      {vfxName !== null && (
+        <form className="cb-inline-bar" onSubmit={(e) => { e.preventDefault(); createVfx(); }}>
+          <span className="muted">{currentFolder || "vfx"}/</span>
+          <input
+            autoFocus
+            className="text-input"
+            aria-label="New VFX effect name"
+            value={vfxName}
+            disabled={busyAction}
+            onFocus={(e) => e.target.select()}
+            onChange={(e) => setVfxName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") setVfxName(null);
+            }}
+          />
+          <span className="muted">.vfx.ron</span>
+          <button type="submit" className="primary-btn" disabled={busyAction}>
+            Create VFX Effect
+          </button>
+          <button
+            type="button"
+            className="ghost-btn"
+            disabled={busyAction}
+            onClick={() => setVfxName(null)}
+          >
+            Cancel
+          </button>
+        </form>
+      )}
+
       {actionError && (
         <div className="cb-error-bar">
           <span>{actionError}</span>
@@ -875,8 +955,12 @@ export function ContentBrowserPanel({
                 const isOpenScript = openScriptIds.includes(asset.uuid);
                 const isOpenAudioGraph =
                   isAudioGraph && openAudioGraphPaths.includes(asset.relative_path);
+                const isVfxAsset = asset.kind === "vfx" || isVfxPath(asset.relative_path);
+                const isOpenVfx = isVfxAsset && openVfxPaths.includes(asset.relative_path);
                 const modelHint =
-                  isAudioGraph && onEditAudioGraph
+                  isVfxAsset && onEditVfx
+                    ? "Double-click to edit VFX effect · "
+                    : isAudioGraph && onEditAudioGraph
                     ? "Double-click to edit audio DSP graph · "
                     : isEditableModel(asset) && onOpenModel
                       ? "Double-click to edit in Blender · "
@@ -893,7 +977,7 @@ export function ContentBrowserPanel({
                   <div
                     key={asset.uuid}
                     className={`cb-card ${isSelected ? "selected" : ""} ${
-                      isOpenModel || isOpenScript || isOpenAudioGraph ? "cb-card-open" : ""
+                      isOpenModel || isOpenScript || isOpenAudioGraph || isOpenVfx ? "cb-card-open" : ""
                     }`}
                     draggable
                     onDragStart={(e) => handleAssetDragStart(e, asset)}
@@ -928,6 +1012,11 @@ export function ContentBrowserPanel({
                       {isOpenAudioGraph && (
                         <span className="cb-model-open-badge" title="Open in Audio DSP Graph tab">
                           DSP
+                        </span>
+                      )}
+                      {isOpenVfx && (
+                        <span className="cb-model-open-badge" title="Open in VFX Editor tab">
+                          VFX
                         </span>
                       )}
                       <span
@@ -1100,6 +1189,39 @@ export function ContentBrowserPanel({
                 )}
                 <div className="muted">
                   Double-click or click <strong>Edit Visual Graph</strong> to open the node editor, or drag onto a <code>ScriptComponent</code> slot in the Inspector.
+                </div>
+              </div>
+            )}
+
+            {(selectedAsset.kind === "vfx" || isVfxPath(selectedAsset.relative_path)) && (
+              <div className="agraph-details-card">
+                <div className="script-details-top">
+                  <span className="badge">GPU VFX Particle Effect</span>
+                </div>
+                <div className="model-details-bar">
+                  {onEditVfx && (
+                    <button
+                      type="button"
+                      className="primary"
+                      disabled={busyAction}
+                      onClick={() => onEditVfx(selectedAsset.relative_path)}
+                    >
+                      <Sparkles size={12} />
+                      Edit VFX Effect
+                    </button>
+                  )}
+                  {onSpawnAssetAtCenter && (
+                    <button
+                      type="button"
+                      disabled={busyAction}
+                      onClick={() => onSpawnAssetAtCenter(selectedAsset)}
+                    >
+                      Spawn Emitter
+                    </button>
+                  )}
+                </div>
+                <div className="muted">
+                  Double-click to edit emitters, lifetime curves, and GPU collisions, or drag onto the Viewport to spawn a <code>VfxEmitter</code>.
                 </div>
               </div>
             )}

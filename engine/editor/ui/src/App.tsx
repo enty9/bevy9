@@ -45,6 +45,7 @@ import type {
   ViewportCameraMode,
   ViewportInputEvent,
   ViewportStatePayload,
+  VfxSaveResult,
   VScriptSaveResult,
   WorldMode,
 } from "./protocol/types";
@@ -70,6 +71,7 @@ import { ViewportPanel } from "./components/ViewportPanel";
 import { ModelWorkspace } from "./components/ModelWorkspace";
 import { VisualScriptEditor, type VisualScriptTabState } from "./components/VisualScriptEditor";
 import { AudioGraphEditor, type AudioGraphTabState } from "./components/AudioGraphEditor";
+import { VfxEditor, type VfxTabState } from "./components/VfxEditor";
 import { isAudioGraphPath } from "./lib/audioGraph";
 import { ProfilerPanel } from "./components/ProfilerPanel";
 import { ExtensionPanel, InspectorWidgets } from "./components/ExtensionPanel";
@@ -176,6 +178,13 @@ interface AudioGraphTab {
   errorCount: number;
 }
 
+interface VfxTab {
+  id: string;
+  vfxPath: string;
+  dirty: boolean;
+  errorCount: number;
+}
+
 export function App() {
   const [samples, setSamples] = useState<ProjectSummary[]>([]);
   const [hubOpen, setHubOpen] = useState(isRunningInTauri);
@@ -231,11 +240,21 @@ export function App() {
   const [activeAudioGraphTabId, setActiveAudioGraphTabId] = useState<string | null>(null);
   const nextAudioGraphTabSeqRef = useRef(1);
 
+  const [vfxTabs, setVfxTabs] = useState<VfxTab[]>([]);
+  const vfxTabsRef = useRef(vfxTabs);
+  vfxTabsRef.current = vfxTabs;
+  const [activeVfxTabId, setActiveVfxTabId] = useState<string | null>(null);
+  const nextVfxTabSeqRef = useRef(1);
+
   useEffect(() => {
-    if (activeScriptTabId !== null || activeAudioGraphTabId !== null) {
+    if (
+      activeScriptTabId !== null ||
+      activeAudioGraphTabId !== null ||
+      activeVfxTabId !== null
+    ) {
       models.hideAll();
     }
-  }, [activeScriptTabId, activeAudioGraphTabId, models.hideAll]);
+  }, [activeScriptTabId, activeAudioGraphTabId, activeVfxTabId, models.hideAll]);
 
   useEffect(() => subscribeNativeDialogOpen(setNativeDialogOpen), []);
 
@@ -573,6 +592,7 @@ export function App() {
       }
       setActiveScriptTabId(null);
       setActiveAudioGraphTabId(null);
+      setActiveVfxTabId(null);
       await models.open(asset);
       return asset.uuid;
     },
@@ -583,6 +603,7 @@ export function App() {
     async (asset: AssetRecord) => {
       setActiveScriptTabId(null);
       setActiveAudioGraphTabId(null);
+      setActiveVfxTabId(null);
       await models.open(asset);
     },
     [models.open],
@@ -593,6 +614,7 @@ export function App() {
       models.setActive(null);
       models.hideAll();
       setActiveAudioGraphTabId(null);
+      setActiveVfxTabId(null);
       const existing = scriptTabsRef.current.find(
         (tab) =>
           (opts.assetUuid && tab.assetUuid === opts.assetUuid) ||
@@ -662,6 +684,7 @@ export function App() {
         models.setActive(null);
         models.hideAll();
         setActiveAudioGraphTabId(null);
+        setActiveVfxTabId(null);
       }
       setActiveScriptTabId(id);
     },
@@ -678,6 +701,7 @@ export function App() {
       models.setActive(null);
       models.hideAll();
       setActiveScriptTabId(null);
+      setActiveVfxTabId(null);
       const existing = audioGraphTabsRef.current.find(
         (tab) => tab.graphPath === opts.graphPath,
       );
@@ -730,6 +754,7 @@ export function App() {
       models.setActive(null);
       models.hideAll();
       setActiveScriptTabId(null);
+      setActiveVfxTabId(null);
       setActiveAudioGraphTabId(last.id);
       return;
     }
@@ -748,6 +773,7 @@ export function App() {
         models.setActive(null);
         models.hideAll();
         setActiveScriptTabId(null);
+        setActiveVfxTabId(null);
       }
       setActiveAudioGraphTabId(id);
     },
@@ -806,6 +832,98 @@ export function App() {
         level: "info",
         target: "audio_graph",
         message: `Saved audio DSP graph '${res.path}'`,
+      });
+    },
+    [refreshAssets, appendLog],
+  );
+
+  const openVfx = useCallback(
+    (vfxPath: string) => {
+      models.setActive(null);
+      models.hideAll();
+      setActiveScriptTabId(null);
+      setActiveAudioGraphTabId(null);
+      const existing = vfxTabsRef.current.find((t) => t.vfxPath === vfxPath);
+      if (existing) {
+        setActiveVfxTabId(existing.id);
+        return;
+      }
+      const id = `vfx-${nextVfxTabSeqRef.current++}`;
+      setVfxTabs((prev) => [...prev, { id, vfxPath, dirty: false, errorCount: 0 }]);
+      setActiveVfxTabId(id);
+    },
+    [models.setActive, models.hideAll],
+  );
+
+  const handleCreateVfx = useCallback(
+    (vfxPath: string) => {
+      openVfx(vfxPath);
+    },
+    [openVfx],
+  );
+
+  const handleEditVfxPath = useCallback(
+    (vfxPath: string) => {
+      openVfx(vfxPath.trim() || "vfx/sparks.vfx.ron");
+    },
+    [openVfx],
+  );
+
+  const handleSelectVfxTab = useCallback(
+    (id: string | null) => {
+      if (id !== null) {
+        models.setActive(null);
+        models.hideAll();
+        setActiveScriptTabId(null);
+        setActiveAudioGraphTabId(null);
+      }
+      setActiveVfxTabId(id);
+    },
+    [models.setActive, models.hideAll],
+  );
+
+  const handleCloseVfxTab = useCallback((id: string) => {
+    setVfxTabs((prev) => prev.filter((tab) => tab.id !== id));
+    setActiveVfxTabId((prev) => (prev === id ? null : prev));
+  }, []);
+
+  const handleVfxTabStateChange = useCallback((id: string, state: VfxTabState) => {
+    setVfxTabs((prev) => {
+      let changed = false;
+      const next = prev.map((tab) => {
+        if (tab.id !== id) return tab;
+        if (
+          tab.dirty === state.dirty &&
+          tab.errorCount === state.errorCount &&
+          tab.vfxPath === state.path
+        ) {
+          return tab;
+        }
+        changed = true;
+        return {
+          ...tab,
+          dirty: state.dirty,
+          errorCount: state.errorCount,
+          vfxPath: state.path,
+        };
+      });
+      return changed ? next : prev;
+    });
+  }, []);
+
+  const handleVfxSaved = useCallback(
+    async (id: string, res: VfxSaveResult) => {
+      setVfxTabs((prev) =>
+        prev.map((tab) =>
+          tab.id === id ? { ...tab, dirty: false, vfxPath: res.path || tab.vfxPath } : tab,
+        ),
+      );
+      await refreshAssets();
+      appendLog({
+        timestamp_ms: Date.now(),
+        level: "info",
+        target: "vfx",
+        message: `Saved GPU VFX effect '${res.path}'`,
       });
     },
     [refreshAssets, appendLog],
@@ -955,6 +1073,7 @@ export function App() {
       models.setActive(null);
       setActiveScriptTabId(null);
       setActiveAudioGraphTabId(null);
+      setActiveVfxTabId(null);
       try {
         const res = await brpClient.spawnAssetInViewport(
           asset.uuid,
@@ -993,6 +1112,7 @@ export function App() {
     models.setActive(null);
     setActiveScriptTabId(null);
     setActiveAudioGraphTabId(null);
+    setActiveVfxTabId(null);
     try {
       const next = await brpClient.piePlay();
       setPieState(next);
@@ -1034,6 +1154,7 @@ export function App() {
     models.setActive(null);
     setActiveScriptTabId(null);
     setActiveAudioGraphTabId(null);
+    setActiveVfxTabId(null);
     try {
       const next = await brpClient.pieStep({ steps: 1 });
       setPieState(next);
@@ -1100,6 +1221,10 @@ export function App() {
       setBannerError("Save or close unsaved audio graph tabs before switching projects.");
       return;
     }
+    if (vfxTabs.some((t) => t.dirty) && projectDir !== hostStatus.project_dir) {
+      setBannerError("Save or close unsaved VFX tabs before switching projects.");
+      return;
+    }
     if (hostStatus.state === "running" && sceneDirty) {
       setBannerError("Save the current scene before switching projects.");
       return;
@@ -1114,6 +1239,8 @@ export function App() {
       setActiveScriptTabId(null);
       setAudioGraphTabs([]);
       setActiveAudioGraphTabId(null);
+      setVfxTabs([]);
+      setActiveVfxTabId(null);
       setSelection([]);
       setHierarchy([]);
       setAssetSnapshot(null);
@@ -1130,7 +1257,7 @@ export function App() {
     } finally {
       setBusy(false);
     }
-  }, [models.tabs.length, scriptTabs, audioGraphTabs, hostStatus.project_dir, hostStatus.state, sceneDirty, brpClient]);
+  }, [models.tabs.length, scriptTabs, audioGraphTabs, vfxTabs, hostStatus.project_dir, hostStatus.state, sceneDirty, brpClient]);
 
   const handleNewScene = useCallback(
     async (name: string, worldMode: WorldMode) => {
@@ -1144,6 +1271,7 @@ export function App() {
       models.setActive(null);
       setActiveScriptTabId(null);
       setActiveAudioGraphTabId(null);
+      setActiveVfxTabId(null);
       setBusy(true);
       setBannerError(null);
       try {
@@ -1179,6 +1307,7 @@ export function App() {
       models.setActive(null);
       setActiveScriptTabId(null);
       setActiveAudioGraphTabId(null);
+      setActiveVfxTabId(null);
       setBusy(true);
       setBannerError(null);
       try {
@@ -1661,7 +1790,11 @@ export function App() {
         }
       }
 
-      if (activeScriptTabId !== null || activeAudioGraphTabId !== null) {
+      if (
+        activeScriptTabId !== null ||
+        activeAudioGraphTabId !== null ||
+        activeVfxTabId !== null
+      ) {
         return;
       }
 
@@ -1738,6 +1871,7 @@ export function App() {
     models.active,
     activeScriptTabId,
     activeAudioGraphTabId,
+    activeVfxTabId,
     hubOpen,
     projectDialog,
     busy,
@@ -1830,6 +1964,13 @@ export function App() {
   const openAudioGraphPaths = useMemo(
     () => audioGraphTabs.map((t) => t.graphPath),
     [audioGraphTabs],
+  );
+
+  const openVfxPaths = useMemo(() => vfxTabs.map((t) => t.vfxPath), [vfxTabs]);
+
+  const imageAssets = useMemo(
+    () => (assetSnapshot?.assets ?? []).filter((a) => a.kind === "image"),
+    [assetSnapshot],
   );
 
   if (hubOpen) {
@@ -1943,11 +2084,14 @@ export function App() {
             activeScriptTabId={activeScriptTabId}
             audioGraphTabs={audioGraphTabs}
             activeAudioGraphTabId={activeAudioGraphTabId}
+            vfxTabs={vfxTabs}
+            activeVfxTabId={activeVfxTabId}
             occluded={
               nativeDialogOpen ||
               projectDialog !== null ||
               activeScriptTabId !== null ||
-              activeAudioGraphTabId !== null
+              activeAudioGraphTabId !== null ||
+              activeVfxTabId !== null
             }
             select={models.setActive}
             close={models.close}
@@ -1955,6 +2099,8 @@ export function App() {
             closeScriptTab={handleCloseScriptTab}
             selectAudioGraphTab={handleSelectAudioGraphTab}
             closeAudioGraphTab={handleCloseAudioGraphTab}
+            selectVfxTab={handleSelectVfxTab}
+            closeVfxTab={handleCloseVfxTab}
             onModelSaved={handleModelSaved}
             scriptContent={scriptTabs.map((tab) => (
               <VisualScriptEditor
@@ -1985,6 +2131,18 @@ export function App() {
                 onStateChange={(state) => handleAudioGraphTabStateChange(tab.id, state)}
                 onSaved={(res) => handleAudioGraphSaved(tab.id, res)}
                 onClose={() => handleCloseAudioGraphTab(tab.id)}
+              />
+            ))}
+            vfxContent={vfxTabs.map((tab) => (
+              <VfxEditor
+                key={tab.id}
+                active={tab.id === activeVfxTabId}
+                occluded={nativeDialogOpen || projectDialog !== null}
+                path={tab.vfxPath}
+                brpClient={brpClient}
+                imageAssets={imageAssets}
+                onStateChange={(state) => handleVfxTabStateChange(tab.id, state)}
+                onSaved={(res) => void handleVfxSaved(tab.id, res)}
               />
             ))}
           >
@@ -2035,6 +2193,9 @@ export function App() {
             onCreateAudioGraph={brpClient ? handleCreateAudioGraph : undefined}
             onEditAudioGraph={brpClient ? handleEditAudioGraphPath : undefined}
             openAudioGraphPaths={openAudioGraphPaths}
+            onCreateVfx={brpClient ? handleCreateVfx : undefined}
+            onEditVfx={brpClient ? handleEditVfxPath : undefined}
+            openVfxPaths={openVfxPaths}
             snapshot={assetSnapshot}
             currentFolder={activeAssetFolder}
             onChangeFolder={setActiveAssetFolder}
@@ -2081,6 +2242,7 @@ export function App() {
             }
             onEditVisualScript={brpClient ? handleEditVisualScriptUuid : undefined}
             onEditAudioGraph={brpClient ? handleEditAudioGraphPath : undefined}
+            onEditVfx={brpClient ? handleEditVfxPath : undefined}
             onCollapse={() => updateLayout({ ...layout, rightCollapsed: true })}
           />
           </InspectorWidgets.Provider>

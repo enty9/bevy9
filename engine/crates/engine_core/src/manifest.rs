@@ -229,6 +229,10 @@ impl ProjectManifest {
         self.defaults
             .audio
             .validate()
+            .map_err(ProjectManifestError::Validation)?;
+        self.defaults
+            .vfx
+            .validate()
             .map_err(ProjectManifestError::Validation)
     }
 

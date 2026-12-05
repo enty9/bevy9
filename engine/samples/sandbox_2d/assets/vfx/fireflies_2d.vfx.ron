@@ -1,0 +1,89 @@
+(
+    schema_version: 1,
+    name: "Fireflies 2D",
+    space: "2d",
+    sim_space: world,
+    emitters: [
+        (
+            id: "fireflies",
+            name: "Fireflies",
+            enabled: true,
+            capacity: 2048,
+            spawn_rate: 60.0,
+            burst_count: 24,
+            burst_interval: 0.0,
+            lifetime_min: 1.0,
+            lifetime_max: 2.4,
+            shape: (
+                kind: "circle_2d",
+                radius: 48.0,
+                edge_only: false,
+            ),
+            initial_speed_min: 18.0,
+            initial_speed_max: 64.0,
+            initial_direction: (0.0, 1.0, 0.0),
+            initial_size_min: 4.0,
+            initial_size_max: 11.0,
+            initial_rotation_min_deg: 0.0,
+            initial_rotation_max_deg: 360.0,
+            angular_velocity_min_deg: -90.0,
+            angular_velocity_max_deg: 90.0,
+            blend_mode: additive,
+            texture: None,
+            modules: [
+                (
+                    kind: "drag",
+                    coefficient: 0.6,
+                ),
+                (
+                    kind: "turbulence",
+                    strength: 55.0,
+                    frequency: 0.02,
+                    scroll_speed: 1.2,
+                ),
+                (
+                    kind: "size_over_lifetime",
+                    curve: (
+                        keys: [
+                            (
+                                time: 0.0,
+                                value: 0.2,
+                            ),
+                            (
+                                time: 0.25,
+                                value: 1.0,
+                            ),
+                            (
+                                time: 1.0,
+                                value: 0.0,
+                            ),
+                        ],
+                    ),
+                ),
+                (
+                    kind: "color_over_lifetime",
+                    gradient: (
+                        stops: [
+                            (
+                                time: 0.0,
+                                color: (0.65, 1.0, 0.85, 0.0),
+                            ),
+                            (
+                                time: 0.2,
+                                color: (0.85, 1.0, 0.55, 1.0),
+                            ),
+                            (
+                                time: 0.8,
+                                color: (1.0, 0.78, 0.25, 0.9),
+                            ),
+                            (
+                                time: 1.0,
+                                color: (1.0, 0.5, 0.1, 0.0),
+                            ),
+                        ],
+                    ),
+                ),
+            ],
+        ),
+    ],
+)

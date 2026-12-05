@@ -110,6 +110,8 @@ pub fn infer_asset_kind(path: &Path) -> AssetKind {
         AssetKind::Tilemap
     } else if lower.ends_with(".mat.ron") {
         AssetKind::Material
+    } else if lower.ends_with(".vfx.ron") {
+        AssetKind::Vfx
     } else if lower.ends_with(".rhai") {
         AssetKind::Script
     } else if [".wav", ".ogg", ".mp3", ".flac"]

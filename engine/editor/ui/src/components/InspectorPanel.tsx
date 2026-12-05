@@ -8,8 +8,10 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  Sparkles,
   Square,
   Trash2,
+  Zap,
 } from "lucide-react";
 import {
   buildDefaultValueForType,
@@ -58,6 +60,7 @@ interface InspectorPanelProps {
   onRevertPrefabComponent: (node: SceneTreeNode, typePath: string) => void;
   onEditVisualScript?: (assetUuid: string) => void;
   onEditAudioGraph?: (graphPath: string) => void;
+  onEditVfx?: (vfxPath: string) => void;
   onCollapse: () => void;
 }
 
@@ -82,6 +85,7 @@ export function InspectorPanel({
   onRevertPrefabComponent,
   onEditVisualScript,
   onEditAudioGraph,
+  onEditVfx,
   onCollapse,
 }: InspectorPanelProps) {
   const pieActive = pieState !== "editing";
@@ -836,6 +840,42 @@ export function InspectorPanel({
                           onClick={() => void previewEmitter(null)}
                         >
                           <Square size={11} /> Stop
+                        </button>
+                      </div>
+                    )}
+                    {typePath === "engine_vfx::components::VfxEmitter" && brpClient && (
+                      <div className="audio-preview-bar">
+                        {onEditVfx && (
+                          <button
+                            type="button"
+                            className="primary"
+                            onClick={() => {
+                              const raw = componentValues[typePath] as
+                                | { effect_uuid?: unknown; effect_path?: unknown }
+                                | undefined;
+                              const uuid = readAssetUuidValue(raw?.effect_uuid);
+                              const assetPath = uuid
+                                ? assets?.find((a) => a.uuid === uuid)?.relative_path
+                                : undefined;
+                              const rawPath =
+                                typeof raw?.effect_path === "string" && raw.effect_path.trim()
+                                  ? raw.effect_path.trim()
+                                  : undefined;
+                              onEditVfx(assetPath ?? rawPath ?? "vfx/effect.vfx.ron");
+                            }}
+                          >
+                            <Sparkles size={12} /> Edit VFX Effect
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void brpClient
+                              .vfxBurst({ guid: selectedNode.guid })
+                              .catch((err) => setErrorBanner(String(err)));
+                          }}
+                        >
+                          <Zap size={11} /> Trigger Burst
                         </button>
                       </div>
                     )}

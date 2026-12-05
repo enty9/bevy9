@@ -23,6 +23,8 @@ pub enum AssetKind {
     Material,
     /// Audio clip (`.wav`, `.ogg`, `.mp3`, `.flac`).
     Audio,
+    /// Visual effects GPU particle system (`.vfx.ron`).
+    Vfx,
     /// Unrecognized or generic project file.
     #[default]
     Unknown,
@@ -154,6 +156,7 @@ impl AssetImportSettings {
             | AssetKind::Script
             | AssetKind::Material
             | AssetKind::Audio
+            | AssetKind::Vfx
             | AssetKind::Unknown => Self::Generic,
         }
     }

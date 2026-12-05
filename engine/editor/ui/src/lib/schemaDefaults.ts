@@ -250,6 +250,73 @@ const CURATED_DEFAULTS: Record<string, unknown> = {
   "glam::Vec3": [0, 0, 0],
   "glam::Vec4": [0, 0, 0, 0],
   "glam::Quat": [0, 0, 0, 1],
+  "engine_vfx::components::VfxEmitter": {
+    effect_uuid: null,
+    effect_path: "",
+    playing: true,
+    looping: true,
+    rate_scale: 1.0,
+    speed_scale: 1.0,
+    size_scale: 1.0,
+    seed: 1337,
+    prewarm_secs: 0.0,
+    play_in_editor: true,
+  },
+  "engine_vfx::components::Lighting2dSettings": {
+    enabled: true,
+    ambient_color: { Srgba: { red: 0.14, green: 0.16, blue: 0.24, alpha: 1.0 } },
+    ambient_intensity: 0.35,
+    shadow_strength: 0.92,
+    specular_power: 24.0,
+    specular_intensity: 0.35,
+    affect_background: false,
+  },
+  "engine_vfx::components::PointLight2d": {
+    enabled: true,
+    color: { Srgba: { red: 1.0, green: 0.86, blue: 0.65, alpha: 1.0 } },
+    intensity: 1.6,
+    radius: 280.0,
+    falloff: 1.5,
+    height: 48.0,
+    cast_shadows: true,
+    shadow_softness: 14.0,
+  },
+  "engine_vfx::components::SpotLight2d": {
+    enabled: true,
+    color: { Srgba: { red: 0.78, green: 0.9, blue: 1.0, alpha: 1.0 } },
+    intensity: 2.2,
+    radius: 360.0,
+    falloff: 1.2,
+    height: 56.0,
+    direction_deg: 0.0,
+    inner_cone_deg: 20.0,
+    outer_cone_deg: 42.0,
+    cast_shadows: true,
+    shadow_softness: 10.0,
+  },
+  "engine_vfx::components::DirectionalLight2d": {
+    enabled: true,
+    color: { Srgba: { red: 0.95, green: 0.96, blue: 1.0, alpha: 1.0 } },
+    intensity: 0.7,
+    direction: [0.6, -0.8],
+    elevation: 0.55,
+    cast_shadows: true,
+    shadow_softness: 12.0,
+    shadow_distance: 480.0,
+  },
+  "engine_vfx::components::ShadowCaster2d": {
+    enabled: true,
+    shape: { Box: { half_extents: [32.0, 32.0] } },
+    offset: [0.0, 0.0],
+    opacity: 1.0,
+    self_shadow: false,
+  },
+  "engine_vfx::components::NormalMap2d": {
+    texture: null,
+    strength: 1.0,
+    flip_y: false,
+    size_override: null,
+  },
 };
 
 const CURATED_VARIANT_DEFAULTS: Record<string, Record<string, unknown>> = {
@@ -315,11 +382,16 @@ const CURATED_VARIANT_DEFAULTS: Record<string, Record<string, unknown>> = {
       },
     },
   },
+  "engine_vfx::components::ShadowCaster2dShape": {
+    Box: { Box: { half_extents: [32.0, 32.0] } },
+    Circle: { Circle: { radius: 32.0 } },
+    Segment: { Segment: { start: [-32.0, 0.0], end: [32.0, 0.0] } },
+  },
 };
 
 export function getComponentBadgeCategory(
   typePath: string,
-): "Physics" | "Audio" | "Scene" | "Script" | null {
+): "Physics" | "Audio" | "Scene" | "Script" | "VFX" | null {
   if (typePath.startsWith("engine_physics::")) {
     return "Physics";
   }
@@ -328,6 +400,9 @@ export function getComponentBadgeCategory(
   }
   if (typePath.startsWith("engine_scripting::")) {
     return "Script";
+  }
+  if (typePath.startsWith("engine_vfx::")) {
+    return "VFX";
   }
   if (["components", "sprite_animation", "model_animation"].some(module => typePath.startsWith(`engine_scene::${module}::`))) {
     return "Scene";

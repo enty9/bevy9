@@ -1,0 +1,45 @@
+[package]
+name = "engine_vfx"
+description = "Stage 10.1 GPU compute particle VFX (Niagara-style emitters/modules) and 2D dynamic lighting, normal maps, and soft 2D shadows"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+engine_assets = { workspace = true }
+engine_core = { workspace = true }
+engine_physics = { workspace = true }
+engine_project_settings = { workspace = true }
+engine_protocol = { workspace = true }
+bevy_app = { workspace = true }
+bevy_asset = { workspace = true }
+bevy_camera = { workspace = true }
+bevy_color = { workspace = true }
+bevy_core_pipeline = { path = "../../../crates/bevy_core_pipeline" }
+bevy_ecs = { workspace = true }
+bevy_gizmos = { workspace = true }
+bevy_image = { workspace = true }
+bevy_math = { workspace = true }
+bevy_reflect = { workspace = true }
+bevy_render = { workspace = true }
+bevy_shader = { path = "../../../crates/bevy_shader" }
+bevy_sprite = { workspace = true }
+bevy_time = { workspace = true }
+bevy_transform = { workspace = true }
+ron = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+bevy = { workspace = true, features = ["2d", "3d"] }
+tempfile = "3"
+
+[[bench]]
+name = "vfx_perf"
+harness = false

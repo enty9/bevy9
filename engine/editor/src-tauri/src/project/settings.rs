@@ -89,6 +89,7 @@ pub(crate) fn save(root: &Path, expected: ProjectSettings, next: ProjectSettings
         check_relative_file(&assets, mapping, ".input.ron")?;
     }
     next.defaults.audio.validate().map_err(anyhow::Error::msg)?;
+    next.defaults.vfx.validate().map_err(anyhow::Error::msg)?;
     if expected == next {
         return Ok(());
     }
@@ -173,6 +174,10 @@ mod tests {
         edited.defaults.render.profile = engine_project_settings::RenderProfile::High;
         edited.defaults.physics.memberships = 8;
         edited.defaults.audio.music.gain = 0.25;
+        edited.defaults.vfx.enabled = true;
+        edited.defaults.vfx.lighting_2d = true;
+        edited.defaults.vfx.max_particles_per_emitter = 16_384;
+        edited.defaults.vfx.shadow_ray_steps = 64;
         save(root, original.clone(), edited.clone()).unwrap();
         assert_eq!(load(root).unwrap(), edited);
         assert!(save(root, original.clone(), original.clone()).is_err());
@@ -195,6 +200,8 @@ mod tests {
                 s.project.input_mapping = Some("../content/play.input.ron".into());
             },
             |s: &mut ProjectSettings| s.defaults.audio.master.low_pass_hz = 0.,
+            |s: &mut ProjectSettings| s.defaults.vfx.max_particles_per_emitter = 4,
+            |s: &mut ProjectSettings| s.defaults.vfx.shadow_ray_steps = 512,
             |s: &mut ProjectSettings| s.project.default_mode = "4d".into(),
         ] {
             let mut next = original.clone();

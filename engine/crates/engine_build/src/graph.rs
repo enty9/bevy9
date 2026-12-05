@@ -270,6 +270,8 @@ impl Catalog {
                     | "tileset_texture"
                     | "clip"
                     | "prefab_uuid"
+                    | "effect_uuid"
+                    | "normal_map"
             ) {
                 bail!("{field}: missing asset UUID {id}");
             }
@@ -281,7 +283,7 @@ impl Catalog {
                 out.insert(asset);
             } else if self.files.contains(path) {
                 out.insert(path.into());
-            } else if matches!(field, "prefab_path" | "graph_path")
+            } else if matches!(field, "prefab_path" | "graph_path" | "effect_path")
                 || matches!(
                     Path::new(path).extension().and_then(|s| s.to_str()),
                     Some(

@@ -38,6 +38,7 @@ use engine_scene::{
     SceneCamera3d, SceneCameraActivationPolicy, SceneEntity, SceneError,
 };
 use engine_scripting::{reset_runtime_state, run_update_scripts_system, ScriptExecutionOptions};
+use engine_vfx::{reset_vfx_runtime_state, VfxOptions};
 use serde_json::{json, Value};
 
 use crate::{
@@ -99,6 +100,7 @@ struct SavedEditorState {
     editor_camera: Option<EditorCameraState>,
     viewport_camera_mode: Option<ViewportCameraMode>,
     viewport_show_grid: Option<bool>,
+    vfx_draw_gizmos: Option<bool>,
     selection: Vec<EntityGuid>,
 }
 
@@ -250,6 +252,9 @@ impl PieController {
                 if let Some(mut scripts) = world.get_resource_mut::<ScriptExecutionOptions>() {
                     scripts.enabled = true;
                 }
+                if let Some(mut vfx) = world.get_resource_mut::<VfxOptions>() {
+                    vfx.simulate = true;
+                }
                 if let Some(mut audio) = world.get_resource_mut::<AudioOptions>() {
                     audio.gameplay = true;
                 }
@@ -291,6 +296,9 @@ impl PieController {
                 if let Some(mut scripts) = world.get_resource_mut::<ScriptExecutionOptions>() {
                     scripts.enabled = false;
                 }
+                if let Some(mut vfx) = world.get_resource_mut::<VfxOptions>() {
+                    vfx.simulate = false;
+                }
                 {
                     let mut pie = world.resource_mut::<PieSessionState>();
                     pie.state = PieState::Paused;
@@ -327,6 +335,9 @@ impl PieController {
                 }
                 if let Some(mut scripts) = world.get_resource_mut::<ScriptExecutionOptions>() {
                     scripts.enabled = false;
+                }
+                if let Some(mut vfx) = world.get_resource_mut::<VfxOptions>() {
+                    vfx.simulate = false;
                 }
                 {
                     let mut pie = world.resource_mut::<PieSessionState>();
@@ -454,6 +465,10 @@ impl PieController {
             scripts.enabled = false;
         }
         reset_runtime_state(world);
+        if let Some(mut vfx) = world.get_resource_mut::<VfxOptions>() {
+            vfx.simulate = false;
+        }
+        reset_vfx_runtime_state(world);
         if let Some(mut audio_opts) = world.get_resource_mut::<AudioOptions>() {
             audio_opts.gameplay = false;
         }
@@ -490,10 +505,19 @@ impl PieController {
             scripts.enabled = false;
         }
         reset_runtime_state(world);
+        if let Some(mut vfx) = world.get_resource_mut::<VfxOptions>() {
+            vfx.simulate = false;
+        }
+        reset_vfx_runtime_state(world);
 
         let saved_session = world.resource_mut::<PieSessionState>().saved_session.take();
         let mut restored_selection = Vec::new();
         if let Some(saved) = saved_session {
+            if let Some(mut vfx) = world.get_resource_mut::<VfxOptions>()
+                && let Some(draw_gizmos) = saved.vfx_draw_gizmos
+            {
+                vfx.draw_gizmos = draw_gizmos;
+            }
             if let Some(mut cfg) = world.get_resource_mut::<ViewportConfig>() {
                 if let Some(cam_mode) = saved.viewport_camera_mode {
                     cfg.camera_mode = cam_mode;
@@ -631,6 +655,9 @@ fn enter_pie(world: &mut World, target_state: PieState) -> Result<(), PieError> 
     let viewport_show_grid = world
         .get_resource::<ViewportConfig>()
         .map(|cfg| cfg.show_grid);
+    let vfx_draw_gizmos = world
+        .get_resource::<VfxOptions>()
+        .map(|vfx| vfx.draw_gizmos);
     let editor_camera = world.get_resource::<EditorCameraState>().cloned().map(|mut cam| {
         clear_editor_camera_held_inputs(&mut cam, viewport_camera_mode.unwrap_or_default());
         cam
@@ -658,6 +685,11 @@ fn enter_pie(world: &mut World, target_state: PieState) -> Result<(), PieError> 
     if let Some(mut scripts) = world.get_resource_mut::<ScriptExecutionOptions>() {
         scripts.enabled = target_state.is_playing();
     }
+    if let Some(mut vfx) = world.get_resource_mut::<VfxOptions>() {
+        vfx.simulate = target_state.is_playing();
+        vfx.draw_gizmos = false;
+    }
+    reset_vfx_runtime_state(world);
     if let Some(mut audio_opts) = world.get_resource_mut::<AudioOptions>() {
         audio_opts.gameplay = true;
     }
@@ -696,6 +728,7 @@ fn enter_pie(world: &mut World, target_state: PieState) -> Result<(), PieError> 
             editor_camera,
             viewport_camera_mode,
             viewport_show_grid,
+            vfx_draw_gizmos,
             selection,
         });
     }

@@ -2023,6 +2023,16 @@ button.ghost-btn:hover:not(:disabled) {
   background: rgba(235, 122, 167, 0.14);
 }
 
+.badge-vfx {
+  color: #ffb878;
+  border-color: rgba(255, 148, 66, 0.42);
+  background: rgba(255, 148, 66, 0.14);
+}
+
+.kind-vfx {
+  color: #ff9442;
+}
+
 .audio-preview-bar,
 .model-details-bar {
   display: flex;

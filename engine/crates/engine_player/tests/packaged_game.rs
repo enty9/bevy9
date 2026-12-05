@@ -11,12 +11,17 @@ use std::{
 
 use bevy::asset::Assets;
 use engine_assets::{
+    meta::compute_file_blake3,
     pak::{package_key, Compression, PakWriter},
     AssetRegistry, AssetWatcherResource,
 };
+use engine_core::{AssetUuid, EntityGuid, WorldMode};
 use engine_input::{InputMappingAsset, ProjectInputMapping};
-use engine_scene::ActiveScene;
+use engine_scene::{save_level_to_string, ActiveScene, EngineScenePlugin, LevelMetadata, SceneEntity};
 use engine_scripting::{ScriptFileTracker, ScriptHotReloadWatcher, ScriptSourceKey};
+use engine_vfx::{
+    PointLight2d, ShadowCaster2d, VfxEffectAsset, VfxEmitter, VfxOptions, VfxRuntimeStats,
+};
 
 fn package(sample: &str) -> tempfile::TempDir {
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -114,4 +119,126 @@ fn standalone_binary_finds_sibling_package_from_an_unrelated_working_directory()
     let missing = run();
     assert!(!missing.status.success());
     assert!(String::from_utf8_lossy(&missing.stderr).contains("game.pak"));
+}
+
+#[test]
+fn player_loads_vfx_asset_and_2d_lighting_from_game_pak() {
+    let dir = tempfile::tempdir().unwrap();
+    let vfx_src = include_str!("../../../samples/sandbox_2d/assets/vfx/fireflies_2d.vfx.ron");
+    let vfx_tmp = dir.path().join("fireflies_2d.vfx.ron.tmp");
+    fs::write(&vfx_tmp, vfx_src).unwrap();
+    let hash = compute_file_blake3(&vfx_tmp).unwrap();
+    fs::remove_file(&vfx_tmp).unwrap();
+
+    let vfx_uuid = AssetUuid::parse_str("a0101000-0000-4000-8000-000000000002").unwrap();
+    let vfx_meta = format!(
+        "(\n    schema_version: 1,\n    uuid: (\"{vfx_uuid}\"),\n    kind: vfx,\n    source_hash: \"{hash}\",\n    tags: [],\n    dependencies: [],\n    import_settings: (\n        kind: \"generic\",\n    ),\n)\n"
+    );
+
+    // Author a minimal scene containing VfxEmitter (referencing the packaged .vfx.ron by UUID),
+    // PointLight2d, and ShadowCaster2d.
+    let mut author_app = bevy::prelude::App::new();
+    author_app
+        .insert_resource(WorldMode::Mode2D)
+        .add_plugins((engine_core::EngineCorePlugin, EngineScenePlugin));
+    author_app.world_mut().spawn((
+        SceneEntity,
+        EntityGuid::new(),
+        bevy::prelude::Name::new("Fireflies"),
+        bevy::prelude::Transform::default(),
+        VfxEmitter {
+            effect_uuid: Some(vfx_uuid),
+            effect_path: String::new(),
+            ..Default::default()
+        },
+    ));
+    author_app.world_mut().spawn((
+        SceneEntity,
+        EntityGuid::new(),
+        bevy::prelude::Name::new("Torch"),
+        bevy::prelude::Transform::default(),
+        PointLight2d::default(),
+    ));
+    author_app.world_mut().spawn((
+        SceneEntity,
+        EntityGuid::new(),
+        bevy::prelude::Name::new("Pillar"),
+        bevy::prelude::Transform::default(),
+        ShadowCaster2d::default(),
+    ));
+    let scene_ron = save_level_to_string(
+        author_app.world(),
+        &LevelMetadata {
+            name: "VFX Pack".to_owned(),
+            world_mode: WorldMode::Mode2D,
+        },
+    )
+    .unwrap();
+
+    let manifest_toml = r#"schema_version = 1
+
+[project]
+name = "VFX Packaged"
+default_mode = "2d"
+startup_scene = "scenes/main.level.ron"
+
+[vfx]
+enabled = true
+lighting_2d = true
+max_particles_per_emitter = 4096
+shadow_ray_steps = 32
+"#;
+    fs::write(dir.path().join("project.toml"), manifest_toml).unwrap();
+
+    let mut writer =
+        PakWriter::new(fs::File::create(dir.path().join("game.pak")).unwrap()).unwrap();
+    writer
+        .add(
+            "assets/vfx/fireflies_2d.vfx.ron",
+            vfx_src.as_bytes(),
+            Compression::Zlib,
+        )
+        .unwrap();
+    writer
+        .add(
+            "assets/vfx/fireflies_2d.vfx.ron.b9meta",
+            vfx_meta.as_bytes(),
+            Compression::Zlib,
+        )
+        .unwrap();
+    writer
+        .add("scenes/main.level.ron", scene_ron.as_bytes(), Compression::Zlib)
+        .unwrap();
+    writer.finish().unwrap();
+
+    let mut app = engine_player::build_game(dir.path(), true, None).unwrap();
+    let opts = *app.world().resource::<VfxOptions>();
+    assert!(opts.enabled && opts.lighting_2d);
+    assert_eq!(opts.max_particles_per_emitter, 4096);
+    assert_eq!(opts.shadow_ray_steps, 32);
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        app.update();
+        let world = app.world();
+        let stats = world.resource::<VfxRuntimeStats>().snapshot;
+        let loaded_vfx = world
+            .resource::<Assets<VfxEffectAsset>>()
+            .iter()
+            .any(|(_, asset)| asset.spec.name == "Fireflies 2D");
+        // fireflies_2d.vfx.ron has capacity 2048; default starter has 2048 too, so also verify
+        // the VfxEffectAsset loaded from game.pak AND stats reflect the resolved emitter + 2D lights.
+        if loaded_vfx && stats.allocated_gpu_particles == 2048 {
+            assert_eq!(stats.emitter_entity_count, 1);
+            assert_eq!(stats.gpu_emitter_count, 1);
+            assert_eq!(stats.light_2d_count, 1);
+            assert_eq!(stats.shadow_caster_2d_count, 1);
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "packaged .vfx.ron was not loaded from game.pak (stats={stats:?})"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
 }

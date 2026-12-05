@@ -44,7 +44,8 @@ bevy9/
     │   ├── engine_assets/        # AssetRegistry, *.b9meta, importers, TilemapAsset, .cache/ddc, ThumbnailService
     │   ├── engine_input/         # Input Actions, контексты и сохранение привязок
     │   ├── engine_physics/       # Независимые миры Rapier 2D и 3D
-    │   ├── engine_audio/         # Микшер и пространственное аудио Kira
+    │   ├── engine_audio/         # Микшер и пространственное аудио Kira / Firewheel (DSP-графы)
+    │   ├── engine_vfx/           # GPU compute-частицы (Niagara-модули, .vfx.ron) и 2D-освещение с картами нормалей и мягкими тенями
     │   ├── engine_scene/         # .level.ron, .prefab.ron, 2D/3D/glTF/Tilemap описатели и гидратация
     │   ├── engine_render/        # Offscreen render-target readback, камеры редактора, picking, 2D/3D gizmos
     │   ├── engine_editor_bridge/ # Кастомные BRP-методы engine.* и WebSocket IPC сервер
@@ -143,6 +144,13 @@ cd engine/editor/src-tauri && cargo tauri dev
 2. Откройте [audio/tone.agraph.ron](engine/samples/sandbox_3d/assets/audio/tone.agraph.ron): параметр `level` управляет громкостью синусоиды 220 Гц. Нажмите **Preview** и сравните форму сигнала и RMS при `level = 0` и `0.15`. Это расчёт буфера без звукового устройства: при нулевой громкости RMS должен быть нулём. Новый граф можно создать из **Content Browser**, сохранить и повторно открыть.
 3. Для прослушивания выберите **Project Settings → Audio backend → Firewheel**, сохраните настройки и заново откройте проект. Добавьте на сущность `AudioGraphEmitter`, укажите **Graph Path** `audio/tone.agraph.ron`, включите **Enabled** и **Autoplay**. В **Play** меняйте `level` ползунком графа; **Stop** останавливает тон. Из Rhai на этой же сущности параметр можно задать вызовом `audio.set_graph_param("level", 0.1)`. Старые проекты без `[audio].backend` используют Kira; потоковое воспроизведение клипов доступно через Kira, Firewheel декодирует клипы в память.
 4. Для пространственной проверки выберите у источника `Scene3D`, добавьте `AudioListener` на камеру, а `ReverbVolume` — в область, через которую она проходит. При входе слушателя в объём меняется реверберация; твёрдый коллайдер между слушателем и источником приглушает звук. `Global` подходит для проверки тона без пространственных эффектов источника.
+
+### VFX / GPU-частицы и 2D-освещение
+
+1. Включите подсистему в **Project Settings → VFX & 2D Lighting** (`[vfx]` в `project.toml`: `enabled = true`, `lighting_2d = true`, при необходимости задайте `max_particles_per_emitter` и `shadow_ray_steps`), сохраните настройки и перезапустите хост редактора. Старые проекты без `[vfx]` сохраняют прежнее поведение с выключенными VFX и 2D-освещением.
+2. В **Content Browser** откройте [vfx/sparks.vfx.ron](engine/samples/sandbox_3d/assets/vfx/sparks.vfx.ron) (в `sandbox_3d`) или [vfx/fireflies_2d.vfx.ron](engine/samples/sandbox_2d/assets/vfx/fireflies_2d.vfx.ron) (в `sandbox_2d`), либо создайте новый эффект кнопкой **+ New VFX**. Настройте эмиттеры, формы спавна (`Point`, `Sphere`, `Box`, `Cone`, `Circle2D`), стек модулей (`Gravity`, `Drag`, `Turbulence`, `Vortex`, `SizeOverLifetime`, `ColorOverLifetime`, `VelocityOverLifetime`, `Collision`), отредактируйте кривые и градиент цвета с живым предпросмотром и сохраните (`Ctrl+S`).
+3. Перетащите `.vfx.ron` из **Content Browser** во Viewport или создайте `VfxEmitter` через **Outliner → + Add**. В Inspector доступны выбор ассета по UUID, кнопка **Edit VFX Effect** и **Trigger Burst**. В режиме редактирования отображаются гизмо области спавна и плоскостей столкновений; при запуске **Play (PIE)** гизмо скрываются, GPU-буферы частиц сбрасываются и начинают симуляцию, а при **Stop** возвращаются в исходное состояние.
+4. Для 2D-освещения в 2D-сцене добавьте через **Outliner → + Add** источники `PointLight2d`, `SpotLight2d` или `DirectionalLight2d`, отбрасыватель теней `ShadowCaster2d` (круг, ориентированный прямоугольник или отрезок) и компонент `NormalMap2d` на спрайт (карта нормалей в касательном пространстве или процедурный купол), а также при необходимости `Lighting2dSettings` для настройки ambient, высоты нормалей и жёсткости полутени.
 
 ### Запуск standalone `engine_runtime`
 

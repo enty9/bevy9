@@ -3,6 +3,7 @@ import {
   audioBackendLabel,
   audioBackends,
   audioBuses,
+  DEFAULT_VFX_PROJECT_SETTINGS,
   loadProjectSettings,
   renderProfileLabel,
   renderProfiles,
@@ -52,6 +53,18 @@ export function ProjectSettingsDialog({ project, mappings, onClose, onSaved }: P
       render: { profile: text("profile") as ProjectSettings["render"]["profile"] },
       physics: { memberships: parseInt(text("memberships"), 16), filter: parseInt(text("filter"), 16) },
       audio: { ...initial.audio, backend },
+      vfx: {
+        enabled: data.get("vfx.enabled") === "on",
+        lighting_2d: data.get("vfx.lighting_2d") === "on",
+        max_particles_per_emitter: Math.round(
+          Number(text("vfx.max_particles_per_emitter")) ||
+            DEFAULT_VFX_PROJECT_SETTINGS.max_particles_per_emitter,
+        ),
+        shadow_ray_steps: Math.round(
+          Number(text("vfx.shadow_ray_steps")) ||
+            DEFAULT_VFX_PROJECT_SETTINGS.shadow_ray_steps,
+        ),
+      },
     };
     for (const bus of audioBuses) {
       next.audio[bus] = {
@@ -123,6 +136,54 @@ export function ProjectSettingsDialog({ project, mappings, onClose, onSaved }: P
               </td>)}
             </tr>)}</tbody>
           </table>
+          <h3>VFX GPU particles &amp; 2D lighting</h3>
+          <p className="muted">Stage 10.1 optional rendering subsystems stored under <code>[vfx]</code> in project.toml.</p>
+          <label className="checkbox-row">
+            <input
+              type="checkbox"
+              name="vfx.enabled"
+              defaultChecked={initial.vfx?.enabled ?? DEFAULT_VFX_PROJECT_SETTINGS.enabled}
+            />
+            <span>Enable GPU compute VFX particles (<code>engine_vfx</code>)</span>
+          </label>
+          <label className="checkbox-row">
+            <input
+              type="checkbox"
+              name="vfx.lighting_2d"
+              defaultChecked={initial.vfx?.lighting_2d ?? DEFAULT_VFX_PROJECT_SETTINGS.lighting_2d}
+            />
+            <span>Enable 2D dynamic lighting, normal maps &amp; soft 2D shadows</span>
+          </label>
+          <label>Max GPU particles per emitter (64–1,048,576)
+            <input
+              className="text-input"
+              type="number"
+              required
+              min={64}
+              max={1048576}
+              step={64}
+              name="vfx.max_particles_per_emitter"
+              defaultValue={
+                initial.vfx?.max_particles_per_emitter ??
+                DEFAULT_VFX_PROJECT_SETTINGS.max_particles_per_emitter
+              }
+            />
+          </label>
+          <label>2D soft-shadow raymarch steps (8–256)
+            <input
+              className="text-input"
+              type="number"
+              required
+              min={8}
+              max={256}
+              step={1}
+              name="vfx.shadow_ray_steps"
+              defaultValue={
+                initial.vfx?.shadow_ray_steps ??
+                DEFAULT_VFX_PROJECT_SETTINGS.shadow_ray_steps
+              }
+            />
+          </label>
         </fieldset>}
         <footer>
           <button type="button" disabled={saving} onClick={onClose}>Cancel</button>

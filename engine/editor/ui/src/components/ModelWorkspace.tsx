@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { AlertTriangle, AudioWaveform, Box, FileCode2, Monitor, Save, X } from "lucide-react";
+import { AlertTriangle, AudioWaveform, Box, FileCode2, Monitor, Save, Sparkles, X } from "lucide-react";
 import type { ModelTab } from "../lib/modelTabs";
 
 export interface WorkspaceScriptTab {
@@ -13,6 +13,13 @@ export interface WorkspaceScriptTab {
 export interface WorkspaceAudioGraphTab {
   id: string;
   graphPath: string;
+  dirty: boolean;
+  errorCount: number;
+}
+
+export interface WorkspaceVfxTab {
+  id: string;
+  vfxPath: string;
   dirty: boolean;
   errorCount: number;
 }
@@ -38,6 +45,8 @@ interface Props {
   activeScriptTabId?: string | null;
   audioGraphTabs?: WorkspaceAudioGraphTab[];
   activeAudioGraphTabId?: string | null;
+  vfxTabs?: WorkspaceVfxTab[];
+  activeVfxTabId?: string | null;
   occluded?: boolean;
   select: (token: string | null) => void;
   close: (token: string) => Promise<void>;
@@ -45,9 +54,12 @@ interface Props {
   closeScriptTab?: (id: string) => void;
   selectAudioGraphTab?: (id: string | null) => void;
   closeAudioGraphTab?: (id: string) => void;
+  selectVfxTab?: (id: string | null) => void;
+  closeVfxTab?: (id: string) => void;
   onModelSaved?: (tab: ModelTab) => Promise<void> | void;
   scriptContent?: ReactNode;
   audioGraphContent?: ReactNode;
+  vfxContent?: ReactNode;
   children: ReactNode;
 }
 
@@ -81,6 +93,8 @@ export function ModelWorkspace({
   activeScriptTabId = null,
   audioGraphTabs = [],
   activeAudioGraphTabId = null,
+  vfxTabs = [],
+  activeVfxTabId = null,
   occluded = false,
   select,
   close,
@@ -88,9 +102,12 @@ export function ModelWorkspace({
   closeScriptTab,
   selectAudioGraphTab,
   closeAudioGraphTab,
+  selectVfxTab,
+  closeVfxTab,
   onModelSaved,
   scriptContent,
   audioGraphContent,
+  vfxContent,
   children,
 }: Props) {
   const [closing, setClosing] = useState<string | null>(null);
@@ -109,8 +126,12 @@ export function ModelWorkspace({
     activeScriptTab
       ? null
       : (audioGraphTabs.find((tab) => tab.id === activeAudioGraphTabId) ?? null);
-  const activeTab =
+  const activeVfxTab =
     activeScriptTab || activeAudioGraphTab
+      ? null
+      : (vfxTabs.find((tab) => tab.id === activeVfxTabId) ?? null);
+  const activeTab =
+    activeScriptTab || activeAudioGraphTab || activeVfxTab
       ? null
       : (tabs.find((tab) => tab.token === active) ?? null);
 
@@ -168,9 +189,10 @@ export function ModelWorkspace({
       setClosing(null);
       selectScriptTab?.(null);
       selectAudioGraphTab?.(null);
+      selectVfxTab?.(null);
       select(token);
     },
-    [select, selectScriptTab, selectAudioGraphTab],
+    [select, selectScriptTab, selectAudioGraphTab, selectVfxTab],
   );
 
   const switchToScript = useCallback(
@@ -178,9 +200,10 @@ export function ModelWorkspace({
       setClosing(null);
       select(null);
       selectAudioGraphTab?.(null);
+      selectVfxTab?.(null);
       selectScriptTab?.(id);
     },
-    [select, selectScriptTab, selectAudioGraphTab],
+    [select, selectScriptTab, selectAudioGraphTab, selectVfxTab],
   );
 
   const switchToAudioGraph = useCallback(
@@ -188,9 +211,21 @@ export function ModelWorkspace({
       setClosing(null);
       select(null);
       selectScriptTab?.(null);
+      selectVfxTab?.(null);
       selectAudioGraphTab?.(id);
     },
-    [select, selectScriptTab, selectAudioGraphTab],
+    [select, selectScriptTab, selectAudioGraphTab, selectVfxTab],
+  );
+
+  const switchToVfx = useCallback(
+    (id: string) => {
+      setClosing(null);
+      select(null);
+      selectScriptTab?.(null);
+      selectAudioGraphTab?.(null);
+      selectVfxTab?.(id);
+    },
+    [select, selectScriptTab, selectAudioGraphTab, selectVfxTab],
   );
 
   const handleBadgeChange = useCallback((token: string, next: TabBadge) => {
@@ -240,11 +275,11 @@ export function ModelWorkspace({
 
   return (
     <section className="model-workspace">
-      {(tabs.length > 0 || scriptTabs.length > 0 || audioGraphTabs.length > 0) && (
+      {(tabs.length > 0 || scriptTabs.length > 0 || audioGraphTabs.length > 0 || vfxTabs.length > 0) && (
         <nav className="model-tabs" aria-label="Viewport documents">
           <button
             type="button"
-            className={`model-tab-btn ${!activeTab && !activeScriptTab && !activeAudioGraphTab ? "active" : ""}`}
+            className={`model-tab-btn ${!activeTab && !activeScriptTab && !activeAudioGraphTab && !activeVfxTab ? "active" : ""}`}
             disabled={saving}
             onClick={() => switchTo(null)}
           >
@@ -381,11 +416,55 @@ export function ModelWorkspace({
               </div>
             );
           })}
+          {vfxTabs.map((tab) => {
+            const isSelected = activeVfxTab?.id === tab.id;
+            const fileName = tab.vfxPath.split("/").pop() ?? tab.vfxPath;
+            return (
+              <div
+                key={tab.id}
+                className={`model-tab vfx-doc-tab ${isSelected ? "active" : ""}`}
+              >
+                <button
+                  type="button"
+                  className={`model-tab-btn ${isSelected ? "active" : ""}`}
+                  title={tab.vfxPath}
+                  disabled={saving}
+                  onClick={() => switchToVfx(tab.id)}
+                >
+                  <Sparkles size={12} />
+                  <span className="truncate">{fileName}</span>
+                  {tab.dirty && (
+                    <span className="model-tab-dirty" title="Unsaved VFX changes">
+                      *
+                    </span>
+                  )}
+                  {tab.errorCount > 0 && (
+                    <AlertTriangle
+                      size={11}
+                      className="model-tab-error-icon"
+                      aria-label={`${tab.errorCount} VFX errors`}
+                    />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  className="model-tab-close"
+                  aria-label={`Close ${tab.vfxPath}`}
+                  title="Close VFX tab"
+                  disabled={saving}
+                  onClick={() => closeVfxTab?.(tab.id)}
+                >
+                  <X size={12} />
+                </button>
+              </div>
+            );
+          })}
         </nav>
       )}
-      {!activeTab && !activeScriptTab && !activeAudioGraphTab && children}
+      {!activeTab && !activeScriptTab && !activeAudioGraphTab && !activeVfxTab && children}
       {scriptContent}
       {audioGraphContent}
+      {vfxContent}
       {tabs.map((tab) => (
         <ModelSurface
           key={tab.token}

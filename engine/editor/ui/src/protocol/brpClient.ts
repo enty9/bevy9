@@ -16,6 +16,17 @@ import type {
   AudioGraphSaveResult,
   AudioGraphSetParamParams,
   AudioGraphSetParamResult,
+  VfxBurstParams,
+  VfxBurstResult,
+  VfxLoadParams,
+  VfxLoadResult,
+  VfxPreviewParams,
+  VfxPreviewResult,
+  VfxSaveParams,
+  VfxSaveResult,
+  VfxStatsResult,
+  VfxValidateParams,
+  VfxValidateResult,
   AudioGraphValidateParams,
   AudioGraphValidateResult,
   BrpGetComponentsResponse,
@@ -410,5 +421,29 @@ export class BrpClient {
     params: AudioGraphSetParamParams,
   ): Promise<AudioGraphSetParamResult> {
     return this.call<AudioGraphSetParamResult>("engine.audio_graph.set_param", params);
+  }
+
+  vfxLoad(params: VfxLoadParams): Promise<VfxLoadResult> {
+    return this.call<VfxLoadResult>("engine.vfx.load", params);
+  }
+
+  vfxValidate(params: VfxValidateParams): Promise<VfxValidateResult> {
+    return this.call<VfxValidateResult>("engine.vfx.validate", params);
+  }
+
+  vfxSave(params: VfxSaveParams): Promise<VfxSaveResult> {
+    return this.call<VfxSaveResult>("engine.vfx.save", params);
+  }
+
+  vfxPreview(params: VfxPreviewParams): Promise<VfxPreviewResult> {
+    return this.call<VfxPreviewResult>("engine.vfx.preview", params);
+  }
+
+  vfxStats(): Promise<VfxStatsResult> {
+    return this.call<VfxStatsResult>("engine.vfx.stats");
+  }
+
+  vfxBurst(params: VfxBurstParams = {}): Promise<VfxBurstResult> {
+    return this.call<VfxBurstResult>("engine.vfx.burst", params);
   }
 }

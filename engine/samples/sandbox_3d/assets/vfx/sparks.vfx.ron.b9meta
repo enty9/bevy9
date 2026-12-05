@@ -1,0 +1,11 @@
+(
+    schema_version: 1,
+    uuid: ("31912e21-4466-433b-bb46-55f149fe3b3f"),
+    kind: vfx,
+    source_hash: "6bdde79e20262915b6c60b37715ade06bdd89dbac10bdea69b9b3e32e007ffa7",
+    tags: [],
+    dependencies: [],
+    import_settings: (
+        kind: "generic",
+    ),
+)

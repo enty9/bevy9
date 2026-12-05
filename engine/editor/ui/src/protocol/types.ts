@@ -1,4 +1,5 @@
 import type { AudioGraphError, AudioGraphSpec } from "../lib/audioGraph";
+import type { VfxEffectSpec, VfxValidationError } from "../lib/vfx";
 import type { VisualDiagnostic, VisualScriptGraph } from "../lib/visualScript";
 
 export const PROTOCOL_VERSION = 1;
@@ -36,7 +37,12 @@ export type EntityPresetKind =
   | "sprite2d"
   | "quad2d"
   | "circle2d"
-  | "camera2d";
+  | "camera2d"
+  | "vfx_emitter"
+  | "point_light2d"
+  | "spot_light2d"
+  | "directional_light2d"
+  | "shadow_caster2d";
 
 export type LogLevel = "trace" | "debug" | "info" | "warn" | "error";
 
@@ -386,6 +392,7 @@ export type AssetKind =
   | "tilemap"
   | "script"
   | "material"
+  | "vfx"
   | "unknown";
 
 export type TextureFilterMode = "linear" | "nearest";
@@ -602,4 +609,85 @@ export interface AudioGraphSetParamParams {
 
 export interface AudioGraphSetParamResult {
   ok: boolean;
+}
+
+export interface VfxLoadParams {
+  path: string;
+}
+
+export interface VfxLoadResult {
+  path: string;
+  exists: boolean;
+  effect: VfxEffectSpec;
+  errors: VfxValidationError[];
+}
+
+export interface VfxValidateParams {
+  effect: VfxEffectSpec;
+}
+
+export interface VfxValidateResult {
+  ok: boolean;
+  errors: VfxValidationError[];
+}
+
+export interface VfxSaveParams {
+  path: string;
+  effect: VfxEffectSpec;
+}
+
+export interface VfxSaveResult {
+  saved: boolean;
+  path: string;
+  errors: VfxValidationError[];
+}
+
+export interface VfxPreviewParams {
+  effect: VfxEffectSpec;
+  duration_secs?: number;
+  dt_secs?: number;
+  seed?: number;
+  max_particles?: number;
+}
+
+export interface VfxPreviewParticle {
+  position: [number, number, number];
+  velocity: [number, number, number];
+  color: [number, number, number, number];
+  size: number;
+  age_ratio: number;
+  emitter_index: number;
+}
+
+export interface VfxPreviewResult {
+  ok: boolean;
+  errors: VfxValidationError[];
+  simulated_secs: number;
+  alive_count: number;
+  collision_hits: number;
+  bounds_min: [number, number, number];
+  bounds_max: [number, number, number];
+  particles: VfxPreviewParticle[];
+}
+
+export interface VfxStatsResult {
+  vfx_enabled: boolean;
+  lighting_2d_enabled: boolean;
+  max_particles_per_emitter: number;
+  shadow_ray_steps: number;
+  emitter_entity_count: number;
+  gpu_emitter_count: number;
+  allocated_gpu_particles: number;
+  light_2d_count: number;
+  shadow_caster_2d_count: number;
+  normal_map_2d_count: number;
+}
+
+export interface VfxBurstParams {
+  guid?: string;
+  count?: number;
+}
+
+export interface VfxBurstResult {
+  triggered: number;
 }

@@ -187,6 +187,16 @@ pub enum EntityPresetKind {
     Circle2d,
     /// 2D orthographic camera entity.
     Camera2d,
+    /// GPU particle VFX emitter entity.
+    VfxEmitter,
+    /// 2D omnidirectional point light with optional soft shadows.
+    PointLight2d,
+    /// 2D directional cone spotlight with optional soft shadows.
+    SpotLight2d,
+    /// 2D global directional light with optional soft shadows.
+    DirectionalLight2d,
+    /// 2D soft-shadow occluder shape (box, circle, or segment).
+    ShadowCaster2d,
 }
 
 /// Parameters for [`METHOD_ENTITY_SPAWN_PRESET`].

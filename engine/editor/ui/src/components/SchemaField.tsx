@@ -268,6 +268,9 @@ function inferAssetKindFilter(
   if (parentTypePath?.includes("ScriptComponent") && fieldLabel === "script") {
     return "script";
   }
+  if (parentTypePath?.includes("VfxEmitter") && fieldLabel === "effect_uuid") {
+    return "vfx";
+  }
   if (parentTypePath?.includes("SceneTilemap")) {
     return "tilemap";
   }

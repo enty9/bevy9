@@ -1,0 +1,102 @@
+(
+    schema_version: 1,
+    name: "Sparks 3D",
+    space: "3d",
+    sim_space: world,
+    emitters: [
+        (
+            id: "sparks",
+            name: "Sparks",
+            enabled: true,
+            capacity: 4096,
+            spawn_rate: 180.0,
+            burst_count: 64,
+            burst_interval: 0.0,
+            lifetime_min: 0.6,
+            lifetime_max: 1.6,
+            shape: (
+                kind: "cone",
+                angle_deg: 28.0,
+                radius: 0.15,
+            ),
+            initial_speed_min: 2.5,
+            initial_speed_max: 5.5,
+            initial_direction: (0.0, 1.0, 0.0),
+            initial_size_min: 0.07,
+            initial_size_max: 0.16,
+            initial_rotation_min_deg: 0.0,
+            initial_rotation_max_deg: 360.0,
+            angular_velocity_min_deg: -180.0,
+            angular_velocity_max_deg: 180.0,
+            blend_mode: additive,
+            texture: None,
+            modules: [
+                (
+                    kind: "gravity",
+                    acceleration: (0.0, -9.81, 0.0),
+                ),
+                (
+                    kind: "drag",
+                    coefficient: 0.45,
+                ),
+                (
+                    kind: "turbulence",
+                    strength: 1.6,
+                    frequency: 1.4,
+                    scroll_speed: 1.2,
+                ),
+                (
+                    kind: "size_over_lifetime",
+                    curve: (
+                        keys: [
+                            (
+                                time: 0.0,
+                                value: 0.4,
+                            ),
+                            (
+                                time: 0.15,
+                                value: 1.0,
+                            ),
+                            (
+                                time: 1.0,
+                                value: 0.0,
+                            ),
+                        ],
+                    ),
+                ),
+                (
+                    kind: "color_over_lifetime",
+                    gradient: (
+                        stops: [
+                            (
+                                time: 0.0,
+                                color: (1.0, 0.92, 0.65, 1.0),
+                            ),
+                            (
+                                time: 0.65,
+                                color: (1.0, 0.42, 0.12, 0.85),
+                            ),
+                            (
+                                time: 1.0,
+                                color: (0.35, 0.1, 0.05, 0.0),
+                            ),
+                        ],
+                    ),
+                ),
+                (
+                    kind: "collision",
+                    planes: [
+                        (
+                            origin: (0.0, 0.0, 0.0),
+                            normal: (0.0, 1.0, 0.0),
+                        ),
+                    ],
+                    collide_scene: true,
+                    restitution: 0.55,
+                    friction: 0.2,
+                    kill_on_hit: false,
+                ),
+            ],
+        ),
+    ],
+)

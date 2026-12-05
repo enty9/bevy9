@@ -12,6 +12,7 @@ pub mod ipc_server;
 pub mod picking;
 pub mod pie;
 pub mod selection;
+mod vfx;
 mod vscript;
 
 /// Commonly used editor bridge types and constants.
