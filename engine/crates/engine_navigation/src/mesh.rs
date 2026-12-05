@@ -1,6 +1,7 @@
 use std::{
     cmp::Ordering,
     collections::{BinaryHeap, HashMap, HashSet},
+    sync::atomic::{AtomicU64, Ordering as AtomicOrdering},
 };
 
 use bevy_asset::Asset;
@@ -33,9 +34,17 @@ struct Face {
     neighbors: [Option<usize>; 3],
 }
 
+/// A straight, convex-safe leg inside a single triangle.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Leg {
+    pub face: usize,
+    pub end: Vec3,
+}
+
 /// Immutable walkable surface. All queries and returned waypoints use mesh-local units.
 #[derive(Asset, TypePath, Debug)]
 pub struct NavMesh {
+    pub(crate) revision: u64,
     xy: bool,
     vertices: Vec<Vec3>,
     faces: Vec<Face>,
@@ -165,7 +174,9 @@ impl NavMesh {
         if faces.is_empty() {
             return Err(BakeError::Empty);
         }
+        static NEXT_BAKE: AtomicU64 = AtomicU64::new(1);
         Ok(Self {
+            revision: NEXT_BAKE.fetch_add(1, AtomicOrdering::Relaxed),
             xy: slope_cos.is_none(),
             vertices,
             faces,
@@ -218,11 +229,57 @@ impl NavMesh {
         nearest
     }
 
+    pub(crate) fn face_normal(&self, face: usize) -> Vec3 {
+        let [a, b, c] = self.faces[face]
+            .vertices
+            .map(|i| self.vertices[i as usize].as_dvec3());
+        let n = (b - a).cross(c - a).normalize().as_vec3();
+        if self.xy {
+            Vec3::Z
+        } else {
+            n
+        }
+    }
+
+    // Both endpoints of a steering step must stay on the current convex face. Small
+    // roundoff at shared edges is harmless; never snap a detour across a gap/floor.
+    pub(crate) fn inside_face(&self, face: usize, p: Vec3) -> bool {
+        let [a, b, c] = self.faces[face]
+            .vertices
+            .map(|i| self.vertices[i as usize].as_dvec3());
+        let proj = |p: DVec3| {
+            if self.xy {
+                DVec2::new(p.x, p.y)
+            } else {
+                DVec2::new(p.x, p.z)
+            }
+        };
+        let (ab, ac, ap) = (proj(b - a), proj(c - a), proj(p.as_dvec3() - a));
+        let det = ab.perp_dot(ac);
+        let (u, v) = (ap.perp_dot(ac) / det, ab.perp_dot(ap) / det);
+        u >= -1e-7 && v >= -1e-7 && u + v <= 1. + 1e-7
+    }
+
     /// Finds an A* corridor between projected endpoints, then routes through shared
     /// edge midpoints. Returns `None` outside the mesh, beyond the vertical projection
     /// tolerance, or on disconnected islands. Models a point agent (no radius erosion).
     #[must_use]
     pub fn find_path(&self, start: Vec3, goal: Vec3, tolerance: f32) -> Option<Vec<Vec3>> {
+        let (start, legs) = self.corridor(start, goal, tolerance, 0.)?;
+        let mut path: Vec<_> = std::iter::once(start)
+            .chain(legs.into_iter().map(|l| l.end))
+            .collect();
+        path.dedup();
+        Some(path)
+    }
+
+    pub(crate) fn corridor(
+        &self,
+        start: Vec3,
+        goal: Vec3,
+        tolerance: f32,
+        radius: f32,
+    ) -> Option<(Vec3, Vec<Leg>)> {
         let (source, start) = self.locate(start, tolerance)?;
         let (target, goal) = self.locate(goal, tolerance)?;
         let mut costs = vec![f64::INFINITY; self.faces.len()];
@@ -238,16 +295,31 @@ impl NavMesh {
                 continue;
             }
             if node == target {
-                let mut path = vec![goal];
+                let mut path = vec![Leg {
+                    face: target,
+                    end: goal,
+                }];
                 let mut current = target;
-                while let Some((prev, portal)) = parents[current] {
-                    path.push(portal);
+                while let Some((prev, slot)) = parents[current] {
+                    let face: &Face = &self.faces[prev];
+                    let a = self.vertices[face.vertices[slot] as usize].as_dvec3();
+                    let b = self.vertices[face.vertices[(slot + 1) % 3] as usize].as_dvec3();
+                    // Offset opposite traffic towards opposite sides of the same portal.
+                    let edge = b - a;
+                    let travel = self.faces[current].center - face.center;
+                    let side = travel
+                        .cross(self.face_normal(prev).as_dvec3())
+                        .dot(edge)
+                        .signum();
+                    let fraction = (1.25 * f64::from(radius) / edge.length()).min(0.35);
+                    path.push(Leg {
+                        face: prev,
+                        end: (a + edge * (0.5 + side * fraction)).as_vec3(),
+                    });
                     current = prev;
                 }
-                path.push(start);
                 path.reverse();
-                path.dedup();
-                return Some(path);
+                return Some((start, path));
             }
             let face = &self.faces[node];
             for (slot, neighbor) in face.neighbors.iter().enumerate() {
@@ -256,9 +328,7 @@ impl NavMesh {
                 let next_cost = cost + face.center.distance(center);
                 if next_cost < costs[next] {
                     costs[next] = next_cost;
-                    let a = self.vertices[face.vertices[slot] as usize].as_dvec3();
-                    let b = self.vertices[face.vertices[(slot + 1) % 3] as usize].as_dvec3();
-                    parents[next] = Some((node, ((a + b) * 0.5).as_vec3()));
+                    parents[next] = Some((node, slot));
                     open.push(Candidate {
                         node: next,
                         cost: next_cost,

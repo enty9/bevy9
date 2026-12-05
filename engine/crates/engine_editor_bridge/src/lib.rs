@@ -115,7 +115,7 @@ impl Plugin for EditorBridgePlugin {
             engine_physics::PhysicsDebugSyncSet.run_if(pie::is_editing),
         );
         app.configure_sets(FixedUpdate,
-            (engine_scene::SpriteAnimationSystems, engine_scene::ModelAnimationSystems)
+            (engine_scene::SpriteAnimationSystems, engine_scene::ModelAnimationSystems, engine_navigation::NavigationSystems)
                 .run_if(|session: Res<PieSessionState>| session.is_simulating()),
         );
 

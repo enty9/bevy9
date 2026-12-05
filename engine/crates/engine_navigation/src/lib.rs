@@ -1,9 +1,10 @@
 //! Opt-in navigation surfaces shared by the editor host and the standalone player.
 
+pub mod agent;
 mod loader;
 mod mesh;
 
-use bevy_app::{App, Plugin, PostUpdate, Update};
+use bevy_app::{App, FixedUpdate, Plugin, PostUpdate, Update};
 use bevy_asset::{AssetApp, AssetServer, Assets, Handle};
 use bevy_color::Color;
 use bevy_ecs::prelude::*;
@@ -15,7 +16,12 @@ use bevy_transform::{
 };
 use engine_core::AssetUuid;
 
+pub use agent::{MotionStatus, NavAgent, NavAgentState};
 pub use mesh::{BakeError, NavMesh};
+
+/// Fixed gameplay tick gated by the editor's Play/Pause/Step state.
+#[derive(SystemSet, Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub struct NavigationSystems;
 
 /// A local-space `.nav.ron` surface. The UUID survives renames and scene round trips;
 /// the transient handle is resolved on the next update when navigation is enabled.
@@ -48,9 +54,16 @@ pub struct EngineNavigationPlugin {
 impl Plugin for EngineNavigationPlugin {
     fn build(&self, app: &mut App) {
         app.register_type::<NavSurface>()
+            .register_type::<NavAgent>()
+            .register_type::<NavAgentState>()
             .init_asset::<NavMesh>()
             .init_asset_loader::<loader::NavLoader>()
-            .add_systems(Update, bind_surfaces);
+            .add_systems(Update, bind_surfaces)
+            .configure_sets(
+                FixedUpdate,
+                NavigationSystems.in_set(engine_core::schedule::EngineFixedSet::Gameplay),
+            )
+            .add_systems(FixedUpdate, agent::move_agents.in_set(NavigationSystems));
         if self.editor {
             app.add_systems(
                 PostUpdate,
