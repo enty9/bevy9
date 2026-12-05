@@ -122,6 +122,36 @@ fn standalone_binary_finds_sibling_package_from_an_unrelated_working_directory()
 }
 
 #[test]
+fn packed_navigation_bakes_tile_layer_and_floor_geometry_by_uuid() {
+    use bevy::math::Vec3;
+    use engine_navigation::{NavMesh, NavSurface};
+    for (sample, scene, start, end) in [
+        ("sandbox_2d", "tilemap_and_clips", Vec3::new(-80., 16., 0.), Vec3::new(80.,16.,0.)),
+        ("sandbox_3d", "main", Vec3::new(-5.,0.1,3.), Vec3::new(5.,0.1,-3.)),
+    ] {
+        let dir = package(sample);
+        let (mut manifest, _) = engine_core::ProjectManifest::load_from_dir(dir.path()).unwrap();
+        manifest.project.startup_scene = format!("scenes/{scene}.level.ron");
+        manifest.defaults.navigation.enabled = true;
+        manifest.save_to_file(dir.path().join("project.toml")).unwrap();
+        let mut app = engine_player::build_game(dir.path(), true, None).unwrap();
+        let mut surfaces = app.world_mut().query::<&NavSurface>();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            app.update();
+            let world = app.world();
+            let surface = surfaces.single(world).unwrap();
+            if let Some(mesh) = surface.mesh(world.resource::<Assets<NavMesh>>()) {
+                assert!(mesh.find_path(start, end, 0.01).unwrap().len() >= 3);
+                break;
+            }
+            assert!(Instant::now() < deadline, "timed out baking navigation from {sample} package");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+#[test]
 fn player_loads_vfx_asset_and_2d_lighting_from_game_pak() {
     let dir = tempfile::tempdir().unwrap();
     let vfx_src = include_str!("../../../samples/sandbox_2d/assets/vfx/fireflies_2d.vfx.ron");

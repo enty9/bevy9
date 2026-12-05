@@ -250,6 +250,7 @@ const CURATED_DEFAULTS: Record<string, unknown> = {
   "glam::Vec3": [0, 0, 0],
   "glam::Vec4": [0, 0, 0, 0],
   "glam::Quat": [0, 0, 0, 1],
+  "engine_navigation::NavSurface": { asset: null, show_mesh: true },
   "engine_vfx::components::VfxEmitter": {
     effect_uuid: null,
     effect_path: "",

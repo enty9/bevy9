@@ -1,0 +1,8 @@
+(
+    schema_version: 1,
+    source: TileLayer(
+        asset: ("11111111-2222-4333-8444-555555555202"),
+        layer: 0,
+        scale: 1.0,
+    ),
+)

@@ -1,0 +1,9 @@
+(
+    schema_version: 1,
+    uuid: ("8bbfc7ed-b7fd-40a6-b4e2-9816b1360841"),
+    kind: nav_mesh,
+    source_hash: "1ee87f93ede17adad20a669c855141b5968ec4d0110691e52743fcead8d8dea6",
+    tags: [],
+    dependencies: [("11111111-2222-4333-8444-555555555202")],
+    import_settings: (kind: "generic"),
+)

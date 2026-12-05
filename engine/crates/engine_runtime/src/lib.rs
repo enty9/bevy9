@@ -369,6 +369,9 @@ pub fn build_app_with_plugins(
         EngineAudioPlugin,
         EngineVfxPlugin,
     ));
+    if manifest.defaults.navigation.enabled {
+        app.add_plugins(engine_navigation::EngineNavigationPlugin { editor: mode == RuntimeMode::Editor });
+    }
     engine_sdk::install(&mut app, plugins, mode == RuntimeMode::Editor)?;
     app.add_plugins(EngineScriptingPlugin);
     if mode != RuntimeMode::Headless {

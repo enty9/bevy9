@@ -152,6 +152,13 @@ cd engine/editor/src-tauri && cargo tauri dev
 3. Перетащите `.vfx.ron` из **Content Browser** во Viewport или создайте `VfxEmitter` через **Outliner → + Add**. В Inspector доступны выбор ассета по UUID, кнопка **Edit VFX Effect** и **Trigger Burst**. В режиме редактирования отображаются гизмо области спавна и плоскостей столкновений; при запуске **Play (PIE)** гизмо скрываются, GPU-буферы частиц сбрасываются и начинают симуляцию, а при **Stop** возвращаются в исходное состояние.
 4. Для 2D-освещения в 2D-сцене добавьте через **Outliner → + Add** источники `PointLight2d`, `SpotLight2d` или `DirectionalLight2d`, отбрасыватель теней `ShadowCaster2d` (круг, ориентированный прямоугольник или отрезок) и компонент `NormalMap2d` на спрайт (карта нормалей в касательном пространстве или процедурный купол), а также при необходимости `Lighting2dSettings` для настройки ambient, высоты нормалей и жёсткости полутени.
 
+### Навигация: поверхности 2D и 3D
+
+1. В **Project Settings → Navigation** включите навигацию и перезапустите хост. Это сохраняет `[navigation] enabled = true` в `project.toml`; по умолчанию навигация выключена.
+2. Откройте `sandbox_2d/scenes/tilemap_and_clips.level.ron` и выберите **Tilemap** либо `sandbox_3d/scenes/main.level.ron` и выберите **Floor**. Компонент `NavSurface` с включённым **Show mesh** показывает границы проходимых треугольников. На другой сущности добавьте `NavSurface` через Inspector и назначьте `.nav.ron` по UUID.
+3. Формат версии 1: [TileLayer](engine/samples/sandbox_2d/assets/navigation/ground.nav.ron) строит пол из нарисованных не-solid ячеек одного слоя; [Geometry](engine/samples/sandbox_3d/assets/navigation/floor.nav.ron) отбирает обращённые вверх треугольники по уклону. Для триангулированных XY-полигонов используйте `Polygons(vertices: [(0.,0.), (4.,0.), (0.,4.)], triangles: [(0,1,2)])`. Соседние грани должны разделять индексы ребра, одного общего угла недостаточно.
+4. В игровой Rust-системе `surface.mesh(&meshes)` возвращает готовую сетку из `Assets<NavMesh>`. `mesh.find_path(start, goal, tolerance)` принимает точки **в локальных координатах поверхности** и допуск по высоте. Результат — точки на поверхности, проходящие через общие рёбра, либо `None`, если точки вне сетки или путь отрезан. Запрос рассчитан на точечного агента.
+
 ### Запуск standalone `engine_runtime`
 
 ```bash

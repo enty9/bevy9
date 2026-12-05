@@ -327,6 +327,7 @@ engine/
 - **Задачи:**
   - `10.1` **VFX / GPU-частицы (ориентир Niagara) и 2D-освещение:** система эмиттеров и модулей частиц на GPU (compute-буферы в `bevy_render`) с кривыми по времени жизни, столкновениями и редактором эффектов; для 2D — система 2D-светильников, карт нормалей и мягких 2D-теней.
   - `10.2` **Навигация и ИИ (2D и 3D):** генерация NavMesh (для 3D-геометрии и 2D-тайлмапов/полигонов), поиск пути A*/crowd avoidance и базовый фреймворк State Tree / Behavior Tree с отладчиком активных состояний в PIE.
+    - Готова первая итерация: `engine_navigation`, проектный переключатель, генерация сетки и A* для точечных агентов, версионированный `.nav.ron` с UUID, компонент `NavSurface`, инспектор и гизмо. [Примеры 2D и 3D](README.md#навигация-поверхности-2d-и-3d) загружаются также из `.pak`. Следующая итерация: движение агентов, crowd avoidance и дерево поведения с отладкой в PIE.
   - `10.3` **Большие миры, ландшафт и фолиаж:** поддержка под-уровней (`Sublevels`), пространственная сетка стриминга (ориентир World Partition), сдвиг начала координат (Floating Origin), редактор ландшафта на картах высот (`Terrain` + кисти скульптинга/покраски слоёв + `Heightfield` в `rapier3d`) и инстансинг растительности (Foliage).
   - `10.4` **Next-gen рендеринг, zero-copy viewport и сеть:** интеграция экспериментальных `bevy_pbr::experimental::meshlet` (ориентир Nanite) и `bevy_solari` (ориентир Lumen) как профилей рендера на поддерживаемом железе; апгрейд `ViewportTransport` до zero-copy GPU texture sharing (DMABUF / DXGI Shared Handle / IOSurface) при сохранении offscreen fallback; подсистема сетевой репликации `engine_net` (client/server, снапшоты состояния, RPC, prediction).
 - **Критерии готовности (DoD):**
@@ -335,6 +336,7 @@ engine/
 - **Способ проверки:**
   - `10.1`: `cargo test --manifest-path engine/Cargo.toml -p engine_vfx --test vfx_integration -p engine_editor_bridge --test vfx_smoke -p engine_build --test vfx_reachability -p engine_player --test packaged_game`, GPU-тесты `cargo test --manifest-path engine/Cargo.toml -p engine_vfx --test vfx_gpu -- --ignored --test-threads=1`, бенчмарк `cargo bench --manifest-path engine/Cargo.toml -p engine_vfx --bench vfx_perf` и `pnpm --dir engine/editor/ui test`.
   - Выделенные бенчмарки производительности (число частиц, скорость генерации NavMesh, стриминг чанков мира, время кадра с `meshlet`/`solari`) и интеграционные тесты каждой подсистемы.
+  - `10.2`: `cargo test --manifest-path engine/Cargo.toml -p engine_navigation --test routes -p engine_player --test packaged_game`; `cargo bench --manifest-path engine/Cargo.toml -p engine_navigation --bench nav_bake` (128×128 ячеек).
 
 ---
 

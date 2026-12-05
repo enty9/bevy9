@@ -112,6 +112,8 @@ pub fn infer_asset_kind(path: &Path) -> AssetKind {
         AssetKind::Material
     } else if lower.ends_with(".vfx.ron") {
         AssetKind::Vfx
+    } else if lower.ends_with(".nav.ron") {
+        AssetKind::NavMesh
     } else if lower.ends_with(".rhai") {
         AssetKind::Script
     } else if [".wav", ".ogg", ".mp3", ".flac"]

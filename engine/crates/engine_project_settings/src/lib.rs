@@ -15,6 +15,16 @@ pub struct RuntimeDefaults {
     pub audio: AudioSettings,
     /// GPU particle VFX and 2D dynamic lighting subsystem defaults.
     pub vfx: VfxSettings,
+    /// Optional navigation surface loading and queries.
+    pub navigation: NavigationSettings,
+}
+
+/// Navigation is opt-in so existing games do not install navigation systems.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NavigationSettings {
+    /// Load and bake `.nav.ron` surfaces referenced by scene entities.
+    pub enabled: bool,
 }
 
 /// Rendering configuration.

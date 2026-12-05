@@ -1274,6 +1274,7 @@ fn handle_asset_spawn_in_viewport(In(params): In<Option<Value>>, world: &mut Wor
             (entity, guid, format!("Spawn VFX {stem}"))
         }
         AssetKind::Scene
+        | AssetKind::NavMesh
         | AssetKind::Script
         | AssetKind::Material
         | AssetKind::Audio

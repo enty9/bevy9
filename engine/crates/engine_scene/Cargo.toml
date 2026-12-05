@@ -10,6 +10,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+engine_navigation.workspace = true
 engine_assets = { workspace = true }
 engine_audio = { workspace = true }
 engine_core = { workspace = true }

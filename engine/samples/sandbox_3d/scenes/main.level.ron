@@ -16,6 +16,7 @@
                     ),
                     "engine_core::guid::EntityGuid": ("10000000-0000-4000-8000-000000000001"),
                     "engine_physics::Collider3D": Cuboid((6.0, 0.1, 6.0)),
+                    "engine_navigation::NavSurface": (asset: Some(("ca7a1196-dc62-44af-9a9f-f76ae054ef44")), show_mesh: true),
                     "engine_scene::components::MeshPrimitive3d": Cube(
                         size: (12.0, 0.2, 12.0),
                     ),

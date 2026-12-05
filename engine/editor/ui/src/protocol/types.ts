@@ -393,6 +393,7 @@ export type AssetKind =
   | "script"
   | "material"
   | "vfx"
+  | "nav_mesh"
   | "unknown";
 
 export type TextureFilterMode = "linear" | "nearest";

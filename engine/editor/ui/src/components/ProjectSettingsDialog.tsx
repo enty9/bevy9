@@ -53,6 +53,7 @@ export function ProjectSettingsDialog({ project, mappings, onClose, onSaved }: P
       render: { profile: text("profile") as ProjectSettings["render"]["profile"] },
       physics: { memberships: parseInt(text("memberships"), 16), filter: parseInt(text("filter"), 16) },
       audio: { ...initial.audio, backend },
+      navigation: { enabled: data.has("navigation.enabled") },
       vfx: {
         enabled: data.get("vfx.enabled") === "on",
         lighting_2d: data.get("vfx.lighting_2d") === "on",
@@ -110,6 +111,11 @@ export function ProjectSettingsDialog({ project, mappings, onClose, onSaved }: P
             <select className="select-input" name="profile" defaultValue={initial.render.profile}>
               {renderProfiles.map(profile => <option key={profile} value={profile}>{renderProfileLabel(profile)}</option>)}
             </select>
+          </label>
+          <h3>Navigation</h3>
+          <label className="checkbox-row">
+            <input type="checkbox" name="navigation.enabled" defaultChecked={initial.navigation?.enabled ?? false} />
+            Enable navigation surfaces (2D / 3D)
           </label>
           <h3>Default physics layers</h3>
           <p className="muted">32-bit masks in hexadecimal (FFFFFFFF = all layers). Used by colliders without explicit layers.</p>

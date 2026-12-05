@@ -128,6 +128,9 @@ pub fn build_game_with_plugins(
             EngineAudioPlugin,
             EngineVfxPlugin,
         ));
+    if manifest.defaults.navigation.enabled {
+        app.add_plugins(engine_navigation::EngineNavigationPlugin { editor: false });
+    }
     engine_sdk::install(&mut app, plugins, false)?;
     app.add_plugins(EngineScriptingPlugin);
     if !headless {

@@ -274,6 +274,9 @@ function inferAssetKindFilter(
   if (parentTypePath?.includes("SceneTilemap")) {
     return "tilemap";
   }
+  if (parentTypePath?.endsWith("::NavSurface") && fieldLabel === "asset") {
+    return "nav_mesh";
+  }
   if (parentTypePath?.includes("Collider2D") && fieldLabel === "asset") {
     return "tilemap";
   }

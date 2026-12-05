@@ -242,6 +242,7 @@ fn render_asset_thumbnail(job: &ThumbnailJob) -> RgbaImage {
         | AssetKind::Material
         | AssetKind::Audio
         | AssetKind::Vfx
+        | AssetKind::NavMesh
         | AssetKind::Unknown => render_badge_thumbnail(job.kind),
     }
 }
@@ -537,6 +538,7 @@ fn render_badge_thumbnail(kind: AssetKind) -> RgbaImage {
         AssetKind::Material => Rgba([196, 144, 248, 255]),
         AssetKind::Audio => Rgba([93, 214, 202, 255]),
         AssetKind::Vfx => Rgba([255, 148, 66, 255]),
+        AssetKind::NavMesh => Rgba([52, 216, 145, 255]),
         AssetKind::Unknown => Rgba([142, 150, 165, 255]),
     };
 

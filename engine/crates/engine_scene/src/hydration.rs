@@ -16,7 +16,7 @@ use bevy_ecs::{
     query::{Added, Changed, Or, With, Without},
     system::{Commands, Query, Res, ResMut},
 };
-use bevy_image::{TextureAtlas, TextureAtlasLayout};
+use bevy_image::{Image, TextureAtlas, TextureAtlasLayout};
 use bevy_light::{DirectionalLight, PointLight};
 use bevy_math::{UVec2, Vec2, Vec3};
 use bevy_mesh::{Mesh, Mesh2d, Mesh3d, Meshable};
@@ -144,6 +144,7 @@ pub(crate) fn hydrate_sprites(
     mut commands: Commands,
     registry: Option<Res<SharedAssetRegistry>>,
     asset_server: Option<Res<AssetServer>>,
+    images: Option<Res<Assets<Image>>>,
     mut atlas_layouts: Option<ResMut<Assets<TextureAtlasLayout>>>,
     sprite_query: SpriteDescriptors,
 ) {
@@ -155,7 +156,7 @@ pub(crate) fn hydrate_sprites(
             flip_y: desc.flip_y,
             ..Default::default()
         };
-        if let (Some(uuid), Some(reg), Some(server)) =
+        if images.is_some() && let (Some(uuid), Some(reg), Some(server)) =
             (desc.texture, registry.as_deref(), asset_server.as_deref())
             && let Some(handle) = load_image_by_uuid(uuid, reg, server)
         {
@@ -251,6 +252,7 @@ pub(crate) fn hydrate_tilemaps(
     mut commands: Commands,
     registry: Option<Res<SharedAssetRegistry>>,
     asset_server: Option<Res<AssetServer>>,
+    images: Option<Res<Assets<Image>>>,
     mut atlas_layouts: Option<ResMut<Assets<TextureAtlasLayout>>>,
     tilemap_query: Query<(Entity, &SceneTilemap), Changed<SceneTilemap>>,
     existing_tiles: Query<(Entity, &ChildOf), With<HydratedTilemapTile>>,
@@ -291,6 +293,7 @@ pub(crate) fn hydrate_tilemaps(
         let tile_h = (tilemap.tile_size[1].max(1) as f32) * scale;
 
         let tileset_image = tilemap.tileset_texture.and_then(|tex_uuid| {
+            images.as_ref()?;
             let server = asset_server.as_deref()?;
             load_image_by_uuid(tex_uuid, reg, server)
         });

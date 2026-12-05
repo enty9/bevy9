@@ -3131,6 +3131,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "engine_navigation"
+version = "0.1.0"
+dependencies = [
+ "bevy_app",
+ "bevy_asset",
+ "bevy_color",
+ "bevy_ecs 0.20.0-dev",
+ "bevy_gizmos",
+ "bevy_math",
+ "bevy_reflect 0.20.0-dev",
+ "bevy_transform",
+ "engine_assets",
+ "engine_core",
+ "ron",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "engine_physics"
 version = "0.1.0"
 dependencies = [
@@ -3162,6 +3181,7 @@ dependencies = [
  "engine_audio",
  "engine_core",
  "engine_input",
+ "engine_navigation",
  "engine_physics",
  "engine_scene",
  "engine_scripting",
@@ -3239,6 +3259,7 @@ dependencies = [
  "engine_core",
  "engine_editor_bridge",
  "engine_input",
+ "engine_navigation",
  "engine_physics",
  "engine_protocol",
  "engine_render",
@@ -3287,6 +3308,7 @@ dependencies = [
  "engine_assets",
  "engine_audio",
  "engine_core",
+ "engine_navigation",
  "engine_physics",
  "engine_protocol",
  "engine_scripting",

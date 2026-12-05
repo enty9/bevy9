@@ -25,6 +25,8 @@ pub enum AssetKind {
     Audio,
     /// Visual effects GPU particle system (`.vfx.ron`).
     Vfx,
+    /// Local 2D or 3D walkable surface (`.nav.ron`).
+    NavMesh,
     /// Unrecognized or generic project file.
     #[default]
     Unknown,
@@ -157,6 +159,7 @@ impl AssetImportSettings {
             | AssetKind::Material
             | AssetKind::Audio
             | AssetKind::Vfx
+            | AssetKind::NavMesh
             | AssetKind::Unknown => Self::Generic,
         }
     }

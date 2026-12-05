@@ -1,0 +1,8 @@
+(
+    schema_version: 1,
+    source: Geometry(
+        vertices: [(-6.0, 0.1, -6.0), (-6.0, 0.1, 6.0), (6.0, 0.1, 6.0), (6.0, 0.1, -6.0)],
+        triangles: [(0, 1, 2), (0, 2, 3)],
+        max_slope_degrees: 45.0,
+    ),
+)

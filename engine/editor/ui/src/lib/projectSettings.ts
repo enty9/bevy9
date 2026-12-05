@@ -36,6 +36,7 @@ export interface ProjectSettings {
   physics: { memberships: number; filter: number };
   audio: AudioProjectSettings;
   vfx?: VfxProjectSettings;
+  navigation?: { enabled: boolean };
 }
 
 export function loadProjectSettings(root: string): Promise<ProjectSettings> {
