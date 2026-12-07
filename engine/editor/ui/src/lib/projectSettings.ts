@@ -37,6 +37,7 @@ export interface ProjectSettings {
   audio: AudioProjectSettings;
   vfx?: VfxProjectSettings;
   navigation?: { enabled: boolean };
+  world_partition?: { enabled: boolean };
 }
 
 export function loadProjectSettings(root: string): Promise<ProjectSettings> {

@@ -1,0 +1,13 @@
+(
+    schema_version: 1, name: "East", world_mode: "3d",
+    world: (resources: {}, entities: {
+        4294967294: (components: {
+            "engine_scene::components::SceneEntity": (),
+            "engine_core::guid::EntityGuid": ("ed000000-0000-4000-8000-000000000020"),
+            "bevy_ecs::name::Name": "East sphere",
+            "bevy_transform::components::transform::Transform": (translation: (2.0, 1.0, 0.0), rotation: (0.0, 0.0, 0.0, 1.0), scale: (1.0, 1.0, 1.0)),
+            "engine_scene::components::MeshPrimitive3d": Sphere(radius: 1.0),
+            "engine_scene::components::StandardMaterialDesc": (base_color: Srgba((red: 0.1, green: 0.8, blue: 1.0, alpha: 1.0)), base_color_texture: None, metallic: 0.0, perceptual_roughness: 0.6, emissive: (red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0)),
+        }),
+    }),
+)

@@ -3104,6 +3104,7 @@ dependencies = [
  "engine_scripting",
  "engine_sdk",
  "engine_vfx",
+ "engine_world",
  "gltf",
  "serde",
  "serde_json",
@@ -3189,6 +3190,7 @@ dependencies = [
  "engine_scripting",
  "engine_sdk",
  "engine_vfx",
+ "engine_world",
  "tempfile",
  "walkdir",
 ]
@@ -3269,6 +3271,7 @@ dependencies = [
  "engine_scripting",
  "engine_sdk",
  "engine_vfx",
+ "engine_world",
  "tempfile",
  "tracing",
 ]
@@ -3399,6 +3402,29 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "engine_world"
+version = "0.1.0"
+dependencies = [
+ "bevy_app",
+ "bevy_asset",
+ "bevy_ecs 0.20.0-dev",
+ "bevy_math",
+ "bevy_reflect 0.20.0-dev",
+ "bevy_time",
+ "bevy_transform",
+ "engine_assets",
+ "engine_core",
+ "engine_physics",
+ "engine_scene",
+ "engine_vfx",
+ "ron",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tracing",
 ]
 
 [[package]]

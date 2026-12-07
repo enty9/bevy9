@@ -536,3 +536,39 @@ fn preview_returns_srgb_colors_matching_authored_gradient() {
         "preview particle color for HTML canvas must be sRGB (~[1.0, 0.5, 0.2, 1.0]), got {c:?}"
     );
 }
+
+#[test]
+fn vfx_origin_shift_accumulates_clears_headless_pending_and_resets() {
+    use bevy::math::DVec3;
+    use engine_vfx::{reset_vfx_runtime_state, VfxOriginShift};
+
+    let mut app = App::new();
+    app.add_plugins((bevy::time::TimePlugin, EngineVfxPlugin));
+
+    {
+        let mut shift = app.world_mut().resource_mut::<VfxOriginShift>();
+        shift.record_shift(Vec3::new(100.0, 0.0, 0.0), DVec3::new(100.0, 0.0, 0.0));
+        shift.record_shift(Vec3::new(50.0, -20.0, 0.0), DVec3::new(150.0, -20.0, 0.0));
+        // Non-finite shifts must be ignored.
+        shift.record_shift(Vec3::new(f32::NAN, 0.0, 0.0), DVec3::new(150.0, -20.0, 0.0));
+        assert_eq!(shift.pending_delta, Vec3::new(150.0, -20.0, 0.0));
+        assert_eq!(shift.world_offset, DVec3::new(150.0, -20.0, 0.0));
+    }
+
+    // Headless Last system clears pending_delta after a frame while preserving world_offset.
+    app.update();
+    let after_frame = app.world().resource::<VfxOriginShift>().clone();
+    assert_eq!(after_frame.pending_delta, Vec3::ZERO);
+    assert_eq!(after_frame.world_offset, DVec3::new(150.0, -20.0, 0.0));
+
+    // PIE / runtime reset clears pending_delta, world_offset, and pinned entities.
+    let pinned_e = app.world_mut().spawn_empty().id();
+    app.world_mut()
+        .resource_mut::<VfxOriginShift>()
+        .set_pinned_entities([pinned_e]);
+    reset_vfx_runtime_state(app.world_mut());
+    assert_eq!(
+        *app.world().resource::<VfxOriginShift>(),
+        VfxOriginShift::default()
+    );
+}

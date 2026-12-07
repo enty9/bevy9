@@ -235,7 +235,12 @@ function isVecType(typePath: string): 2 | 3 | 4 | null {
   if (typePath === "glam::Vec2" || typePath === "bevy_math::vec2::Vec2") {
     return 2;
   }
-  if (typePath === "glam::Vec3" || typePath === "glam::Vec3A" || typePath === "bevy_math::vec3::Vec3") {
+  if (
+    typePath === "glam::Vec3" ||
+    typePath === "glam::Vec3A" ||
+    typePath === "glam::DVec3" ||
+    typePath === "bevy_math::vec3::Vec3"
+  ) {
     return 3;
   }
   if (typePath === "glam::Vec4" || typePath === "bevy_math::vec4::Vec4") {
@@ -279,6 +284,9 @@ function inferAssetKindFilter(
   }
   if (parentTypePath?.endsWith("::BehaviorTree") && fieldLabel === "asset") {
     return "behavior_tree";
+  }
+  if (parentTypePath === "engine_world::StreamingSource" && fieldLabel === "partition") {
+    return "world_partition";
   }
   if (parentTypePath?.includes("Collider2D") && fieldLabel === "asset") {
     return "tilemap";
@@ -1754,6 +1762,13 @@ export function SchemaField({
     return (
       <div className="marker-component-note">
         One-way platform — blocks 2D platformer character only from above (+Y).
+      </div>
+    );
+  }
+  if (typePath === "engine_world::origin::OriginPinned") {
+    return (
+      <div className="marker-component-note">
+        Pinned to local origin — excluded from Floating Origin coordinate shifts.
       </div>
     );
   }

@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, AudioWaveform, Box, FileCode2, Monitor, Save, Sparkles, X } from "lucide-react";
 import type { ModelTab } from "../lib/modelTabs";
+import { focusEditorWindow } from "../lib/tauriBridge";
 
 export interface WorkspaceScriptTab {
   id: string;
@@ -48,6 +49,7 @@ interface Props {
   vfxTabs?: WorkspaceVfxTab[];
   activeVfxTabId?: string | null;
   occluded?: boolean;
+  allowFocus?: boolean;
   select: (token: string | null) => void;
   close: (token: string) => Promise<void>;
   selectScriptTab?: (id: string | null) => void;
@@ -67,9 +69,16 @@ function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+function isEditorTextInputFocused(): boolean {
+  const el = document.activeElement;
+  if (!(el instanceof HTMLElement)) return false;
+  const tag = el.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable;
+}
+
 function hasOverlappingDomOverlay(bounds: DOMRect): boolean {
   const overlays = document.querySelectorAll(
-    ".popover-card, [role='dialog'], [aria-modal='true']",
+    "dialog[open], .popover-card, [role='dialog'], [role='menu'], [aria-modal='true'], .context-menu-portal, .create-asset-modal, .vim-palette-backdrop, .vim-whichkey",
   );
   for (const el of overlays) {
     const r = el.getBoundingClientRect();
@@ -96,6 +105,7 @@ export function ModelWorkspace({
   vfxTabs = [],
   activeVfxTabId = null,
   occluded = false,
+  allowFocus = true,
   select,
   close,
   selectScriptTab,
@@ -472,6 +482,7 @@ export function ModelWorkspace({
           active={tab.token === activeTab?.token}
           closing={closing === tab.token}
           occluded={occluded}
+          allowFocus={allowFocus}
           onCancel={() => setClosing(null)}
           onClose={() => close(tab.token)}
           onSaving={setSaving}
@@ -488,6 +499,7 @@ interface ModelSurfaceProps {
   active: boolean;
   closing: boolean;
   occluded: boolean;
+  allowFocus: boolean;
   onCancel: () => void;
   onClose: () => Promise<void>;
   onSaving: (saving: boolean) => void;
@@ -500,6 +512,7 @@ function ModelSurface({
   active,
   closing,
   occluded,
+  allowFocus,
   onCancel,
   onClose,
   onSaving,
@@ -516,6 +529,8 @@ function ModelSurface({
   const savingRef = useRef(false);
   const mountedRef = useRef(true);
   const wasActiveRef = useRef(active);
+  const allowFocusRef = useRef(allowFocus);
+  allowFocusRef.current = allowFocus;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -590,6 +605,9 @@ function ModelSurface({
     if (!active || closing || occluded || fatalError) {
       setOverlayPaused(occluded && active && !closing && !fatalError);
       hide();
+      if (occluded || closing) {
+        focusEditorWindow();
+      }
       return;
     }
 
@@ -605,9 +623,12 @@ function ModelSurface({
         if (domOccluded !== lastOccluded) {
           lastOccluded = domOccluded;
           setOverlayPaused(domOccluded);
+          if (domOccluded) {
+            focusEditorWindow();
+          }
         }
         const px = (v: number) => Math.round(v * window.devicePixelRatio);
-        const rect =
+        const geom =
           !domOccluded && bounds.width > 1 && bounds.height > 1
             ? {
                 x: px(bounds.left),
@@ -616,12 +637,18 @@ function ModelSurface({
                 height: px(bounds.height),
               }
             : null;
-        const signature = JSON.stringify(rect);
+        const signature = JSON.stringify(geom);
         if (lastSignature !== signature) {
           const now = performance.now();
           // Always send hide (null) immediately; gently throttle continuous resize drags.
-          if (rect === null || now - lastNonNullSentAt >= 33) {
+          if (geom === null || now - lastNonNullSentAt >= 33) {
             lastSignature = signature;
+            const rect = geom
+              ? {
+                  ...geom,
+                  focus: allowFocusRef.current && !isEditorTextInputFocused(),
+                }
+              : null;
             if (rect !== null) {
               lastNonNullSentAt = now;
             }

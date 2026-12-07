@@ -272,6 +272,8 @@ impl Catalog {
                     | "prefab_uuid"
                     | "effect_uuid"
                     | "normal_map"
+                    | "level"
+                    | "partition"
             ) {
                 bail!("{field}: missing asset UUID {id}");
             }

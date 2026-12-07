@@ -1,0 +1,13 @@
+(
+    schema_version: 1, name: "Far Beacon", world_mode: "3d",
+    world: (resources: {}, entities: {
+        4294967294: (components: {
+            "engine_scene::components::SceneEntity": (),
+            "engine_core::guid::EntityGuid": ("ed000000-0000-4000-8000-000000000030"),
+            "bevy_ecs::name::Name": "Far beacon monolith",
+            "bevy_transform::components::transform::Transform": (translation: (2.0, 1.5, 0.0), rotation: (0.0, 0.0, 0.0, 1.0), scale: (1.0, 1.0, 1.0)),
+            "engine_scene::components::MeshPrimitive3d": Cube(size: (1.5, 3.0, 1.5)),
+            "engine_scene::components::StandardMaterialDesc": (base_color: Srgba((red: 0.25, green: 0.95, blue: 0.45, alpha: 1.0)), base_color_texture: None, metallic: 0.1, perceptual_roughness: 0.4, emissive: (red: 0.0, green: 0.15, blue: 0.05, alpha: 1.0)),
+        }),
+    }),
+)

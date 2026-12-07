@@ -116,6 +116,8 @@ pub fn infer_asset_kind(path: &Path) -> AssetKind {
         AssetKind::NavMesh
     } else if lower.ends_with(".btree.ron") {
         AssetKind::BehaviorTree
+    } else if lower.ends_with(".partition.ron") {
+        AssetKind::WorldPartition
     } else if lower.ends_with(".rhai") {
         AssetKind::Script
     } else if [".wav", ".ogg", ".mp3", ".flac"]

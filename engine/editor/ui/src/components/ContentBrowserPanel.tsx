@@ -1,10 +1,13 @@
 import {
   useCallback,
   useEffect,
+  useImperativeHandle,
   useMemo,
   useRef,
   useState,
   type DragEvent as ReactDragEvent,
+  type MouseEvent as ReactMouseEvent,
+  type Ref,
 } from "react";
 import {
   AudioWaveform,
@@ -22,6 +25,7 @@ import {
   List,
   Music2,
   Package,
+  Pencil,
   Play,
   RefreshCw,
   Search,
@@ -35,11 +39,13 @@ import {
   clearDraggedAsset,
   setDraggedAsset,
 } from "../lib/assetDrag";
-import { pickImportAssetFiles } from "../lib/tauriBridge";
+import { focusEditorWindow, pickImportAssetFiles } from "../lib/tauriBridge";
 import { isEditableModel } from "../lib/modelTabs";
-import { isAudioGraphPath, normalizeAudioGraphPath } from "../lib/audioGraph";
-import { isVfxPath, normalizeVfxPath } from "../lib/vfx";
-import { normalizeVisualScriptPath } from "../lib/visualScript";
+import { isAudioGraphPath } from "../lib/audioGraph";
+import { isVfxPath } from "../lib/vfx";
+import type { ContextMenuSection } from "../lib/contextMenu";
+import type { CreatableObjectKind } from "../lib/objectNaming";
+import { ContextMenu } from "./ContextMenu";
 import { BrpRpcError, type BrpClient } from "../protocol/brpClient";
 import type {
   AssetImportSettings,
@@ -49,18 +55,33 @@ import type {
   TextureFilterMode,
 } from "../protocol/types";
 
+export interface ContentBrowserPanelHandle {
+  moveSelection: (dir: "left" | "right" | "up" | "down") => void;
+  selectFirst: () => void;
+  selectLast: () => void;
+  activateSelected: () => void;
+  goParentFolder: () => void;
+  spawnSelected: () => void;
+  focusRenameSelected: () => void;
+  deleteSelected: () => void;
+  openCreateMenu: () => void;
+  focusSearch: () => void;
+}
+
 interface ContentBrowserPanelProps {
+  ref?: Ref<ContentBrowserPanelHandle>;
   onEditTilemap?: (uuid: string | null) => void;
-  onCreateModel?: (path: string) => Promise<string>;
+  onRequestCreateObject?: (kind: CreatableObjectKind, folder: string) => void;
+  canCreateModel?: boolean;
+  canCreateVfx?: boolean;
+  canCreateAudioGraph?: boolean;
+  canCreateVisualScript?: boolean;
   onOpenModel?: (asset: AssetRecord) => Promise<void>;
   openModelIds: string[];
-  onCreateVisualScript?: (scriptPath: string) => void;
   onEditVisualScript?: (asset: AssetRecord) => void;
   openScriptIds?: string[];
-  onCreateAudioGraph?: (graphPath: string) => void;
   onEditAudioGraph?: (graphPath: string) => void;
   openAudioGraphPaths?: string[];
-  onCreateVfx?: (vfxPath: string) => void;
   onEditVfx?: (vfxPath: string) => void;
   openVfxPaths?: string[];
   snapshot: AssetRegistrySnapshot | null;
@@ -71,6 +92,9 @@ interface ContentBrowserPanelProps {
   onRefreshAssets: () => Promise<void>;
   onOpenScenePath?: (scenePath: string) => void;
   onSpawnAssetAtCenter?: (asset: AssetRecord) => void;
+  vimPanelFocused?: boolean;
+  onFocusPanel?: () => void;
+  onMenuOpenChange?: (open: boolean) => void;
 }
 
 const KIND_FILTERS: Array<{ id: AssetKind | "all"; label: string }> = [
@@ -85,6 +109,7 @@ const KIND_FILTERS: Array<{ id: AssetKind | "all"; label: string }> = [
   { id: "vfx", label: "VFX" },
   { id: "nav_mesh", label: "Navigation" },
   { id: "behavior_tree", label: "Behavior Trees" },
+  { id: "world_partition", label: "World Partitions" },
 ];
 
 function formatBytes(bytes: number): string {
@@ -111,6 +136,7 @@ function renderKindIcon(kind: AssetKind, size = 18) {
     case "tilemap":
     case "nav_mesh":
     case "behavior_tree":
+    case "world_partition":
       return <Grid2x2 size={size} className="cb-kind-icon kind-tilemap" />;
     case "prefab":
       return <Package size={size} className="cb-kind-icon kind-prefab" />;
@@ -141,6 +167,8 @@ function kindShortLabel(kind: AssetKind): string {
       return "NAV";
     case "behavior_tree":
       return "TREE";
+    case "world_partition":
+      return "GRID";
     case "prefab":
       return "PREFAB";
     case "scene":
@@ -158,18 +186,62 @@ function kindShortLabel(kind: AssetKind): string {
   }
 }
 
+function renderCbMenuIcon(icon?: string) {
+  switch (icon) {
+    case "model":
+      return <Box size={13} className="cb-kind-icon kind-gltf" />;
+    case "vfx":
+      return <Sparkles size={13} className="cb-kind-icon kind-vfx" />;
+    case "audio":
+      return <AudioWaveform size={13} className="cb-kind-icon kind-agraph" />;
+    case "script":
+      return <FileCode2 size={13} className="cb-kind-icon kind-script" />;
+    case "tilemap":
+      return <Grid2x2 size={13} className="cb-kind-icon kind-tilemap" />;
+    case "folder":
+      return <FolderPlus size={13} className="cb-folder-glyph" />;
+    case "open_folder":
+      return <Folder size={13} className="cb-folder-glyph" />;
+    case "import":
+      return <Upload size={13} />;
+    case "rescan":
+      return <RefreshCw size={13} />;
+    case "open":
+      return <Play size={12} />;
+    case "rename":
+      return <Pencil size={12} />;
+    case "copy":
+      return <Copy size={12} />;
+    case "delete":
+      return <Trash2 size={12} />;
+    default:
+      return null;
+  }
+}
+
+interface CbContextMenuState {
+  x: number;
+  y: number;
+  targetFolder: string;
+  asset?: AssetRecord;
+  clickedFolderPath?: string;
+  autoFocusSearch?: boolean;
+}
+
 export function ContentBrowserPanel({
+  ref,
   onEditTilemap,
-  onCreateModel,
+  onRequestCreateObject,
+  canCreateModel = false,
+  canCreateVfx = false,
+  canCreateAudioGraph = false,
+  canCreateVisualScript = false,
   onOpenModel,
   openModelIds,
-  onCreateVisualScript,
   onEditVisualScript,
   openScriptIds = [],
-  onCreateAudioGraph,
   onEditAudioGraph,
   openAudioGraphPaths = [],
-  onCreateVfx,
   onEditVfx,
   openVfxPaths = [],
   snapshot,
@@ -180,19 +252,22 @@ export function ContentBrowserPanel({
   onRefreshAssets,
   onOpenScenePath,
   onSpawnAssetAtCenter,
+  vimPanelFocused = false,
+  onFocusPanel,
+  onMenuOpenChange,
 }: ContentBrowserPanelProps) {
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const renameInputRef = useRef<HTMLInputElement | null>(null);
+  const mainAreaRef = useRef<HTMLDivElement | null>(null);
+  const gridRef = useRef<HTMLDivElement | null>(null);
   const [search, setSearch] = useState("");
   const [kindFilter, setKindFilter] = useState<AssetKind | "all">("all");
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
   const [selectedUuid, setSelectedUuid] = useState<string | null>(null);
+  const [selectedFolderPath, setSelectedFolderPath] = useState<string | null>(null);
   const [thumbnails, setThumbnails] = useState<Record<string, string>>({});
+  const [cbMenu, setCbMenu] = useState<CbContextMenuState | null>(null);
 
-  const [newFolderOpen, setNewFolderOpen] = useState(false);
-  const [modelName, setModelName] = useState<string | null>(null);
-  const [scriptName, setScriptName] = useState<string | null>(null);
-  const [audioGraphName, setAudioGraphName] = useState<string | null>(null);
-  const [vfxName, setVfxName] = useState<string | null>(null);
-  const [newFolderName, setNewFolderName] = useState("");
   const [renamePath, setRenamePath] = useState("");
   const [tagsDraft, setTagsDraft] = useState("");
   const [settingsDraft, setSettingsDraft] = useState<AssetImportSettings | null>(
@@ -214,131 +289,102 @@ export function ContentBrowserPanel({
     };
   }, []);
 
+  const setContextMenuState = useCallback(
+    (next: CbContextMenuState | null) => {
+      setCbMenu(next);
+      onMenuOpenChange?.(next !== null);
+    },
+    [onMenuOpenChange],
+  );
+
+  const closeContextMenu = useCallback(() => {
+    setContextMenuState(null);
+  }, [setContextMenuState]);
+
   const selectedAsset = useMemo(
     () =>
       snapshot?.assets.find((asset) => asset.uuid === selectedUuid) ?? null,
     [snapshot, selectedUuid],
   );
 
-  async function previewAudio(uuid: string | null) {
-    if (!brpClient) return;
-    setBusyAction(true);
-    setActionError(null);
-    try {
-      await brpClient.call("engine.audio.preview", { uuid });
-    } catch (error) {
-      setActionError(String(error));
-    } finally {
-      setBusyAction(false);
-    }
-  }
-
-  async function createModel() {
-    if (!onCreateModel || busyAction || modelName === null) return;
-    const base = modelName.trim().replace(/\.glb$/i, "").trim();
-    if (!base || base.startsWith(".") || base.endsWith(".") || /[\\/:*?"<>|]/.test(base)) {
-      setActionError("Enter a valid model file name without path separators.");
-      return;
-    }
-    setBusyAction(true);
-    setActionError(null);
-    try {
-      const id = await onCreateModel([currentFolder, `${base}.glb`].filter(Boolean).join("/"));
-      setSelectedUuid(id);
-      setModelName(null);
-      setKindFilter("all");
-      setSearch("");
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusyAction(false);
-    }
-  }
-
-  function createVisualScript() {
-    if (!onCreateVisualScript || scriptName === null) return;
-    const defaultFolder = currentFolder || "scripts";
-    const normalized = normalizeVisualScriptPath(scriptName, defaultFolder);
-    if (!normalized) {
-      setActionError("Enter a valid script name (e.g. player_logic) without '..' or invalid characters.");
-      return;
-    }
-    setActionError(null);
-    setScriptName(null);
-    onCreateVisualScript(normalized);
-  }
-
-  function createAudioGraph() {
-    if (!onCreateAudioGraph || audioGraphName === null) return;
-    const defaultFolder = currentFolder || "audio";
-    const normalized = normalizeAudioGraphPath(audioGraphName, defaultFolder);
-    if (!normalized) {
-      setActionError("Enter a valid audio graph name (e.g. ambient_synth) without '..' or invalid characters.");
-      return;
-    }
-    setActionError(null);
-    setAudioGraphName(null);
-    onCreateAudioGraph(normalized);
-  }
-
-  function createVfx() {
-    if (!onCreateVfx || vfxName === null) return;
-    const defaultFolder = currentFolder || "vfx";
-    const raw = vfxName.trim();
-    const withExt = raw.toLowerCase().endsWith(".vfx.ron") ? raw : `${raw}.vfx.ron`;
-    const combined = withExt.includes("/") ? withExt : `${defaultFolder}/${withExt}`;
-    const normalized = normalizeVfxPath(combined);
-    if (!normalized) {
-      setActionError("Enter a valid VFX effect name (e.g. sparks) without '..' or invalid characters.");
-      return;
-    }
-    setActionError(null);
-    setVfxName(null);
-    onCreateVfx(normalized);
-  }
+  const previewAudio = useCallback(
+    async (uuid: string | null) => {
+      if (!brpClient) return;
+      setBusyAction(true);
+      setActionError(null);
+      try {
+        await brpClient.call("engine.audio.preview", { uuid });
+      } catch (error) {
+        setActionError(String(error));
+      } finally {
+        setBusyAction(false);
+      }
+    },
+    [brpClient],
+  );
 
   function selectAsset(asset: AssetRecord) {
+    setSelectedFolderPath(null);
     setSelectedUuid(asset.uuid);
   }
 
-  function activateAsset(asset: AssetRecord) {
-    if (asset.kind === "vfx" || isVfxPath(asset.relative_path)) {
-      onEditVfx?.(asset.relative_path);
-      return;
-    }
-    if (isAudioGraphPath(asset.relative_path)) {
-      onEditAudioGraph?.(asset.relative_path);
-      return;
-    }
-    if (onOpenModel && isEditableModel(asset)) {
-      void onOpenModel(asset).catch((err) =>
-        setActionError(err instanceof Error ? err.message : String(err)),
-      );
-      return;
-    }
-    if (asset.kind === "script") {
-      if (onEditVisualScript) {
-        onEditVisualScript(asset);
-      }
-      return;
-    }
-    if (asset.kind === "scene" && onOpenScenePath && snapshot) {
-      onOpenScenePath(`${snapshot.root_dir}/${asset.relative_path}`);
-    } else if (asset.kind === "audio") {
-      void previewAudio(asset.uuid);
-    } else {
-      onSpawnAssetAtCenter?.(asset);
-    }
+  function selectFolderCard(relativePath: string) {
+    setSelectedUuid(null);
+    setSelectedFolderPath(relativePath);
   }
 
-  // Close inline creation bars when switching or stopping projects.
+  const activateAsset = useCallback(
+    (asset: AssetRecord) => {
+      if (asset.kind === "vfx" || isVfxPath(asset.relative_path)) {
+        onEditVfx?.(asset.relative_path);
+        return;
+      }
+      if (isAudioGraphPath(asset.relative_path)) {
+        onEditAudioGraph?.(asset.relative_path);
+        return;
+      }
+      if (onOpenModel && isEditableModel(asset)) {
+        void onOpenModel(asset).catch((err) =>
+          setActionError(err instanceof Error ? err.message : String(err)),
+        );
+        return;
+      }
+      if (asset.kind === "script") {
+        if (onEditVisualScript) {
+          onEditVisualScript(asset);
+        }
+        return;
+      }
+      if (asset.kind === "tilemap" && onEditTilemap) {
+        onEditTilemap(asset.uuid);
+        return;
+      }
+      if (asset.kind === "scene" && onOpenScenePath && snapshot) {
+        onOpenScenePath(`${snapshot.root_dir}/${asset.relative_path}`);
+      } else if (asset.kind === "audio") {
+        void previewAudio(asset.uuid);
+      } else {
+        onSpawnAssetAtCenter?.(asset);
+      }
+    },
+    [
+      onEditVfx,
+      onEditAudioGraph,
+      onOpenModel,
+      onEditVisualScript,
+      onEditTilemap,
+      onOpenScenePath,
+      snapshot,
+      previewAudio,
+      onSpawnAssetAtCenter,
+    ],
+  );
+
+  // Close context menu when switching or stopping projects.
   useEffect(() => {
-    setModelName(null);
-    setScriptName(null);
-    setAudioGraphName(null);
-    setVfxName(null);
-    setNewFolderOpen(false);
-  }, [snapshot?.root_dir]);
+    setContextMenuState(null);
+    setSelectedFolderPath(null);
+  }, [snapshot?.root_dir, setContextMenuState]);
 
   // Sync details editor drafts when selecting a different asset or updated revision.
   useEffect(() => {
@@ -459,39 +505,19 @@ export function ContentBrowserPanel({
     }));
   }, [currentFolder]);
 
-  const handleImportClick = useCallback(async () => {
-    try {
-      const files = await pickImportAssetFiles();
-      if (files.length > 0) {
-        await onImportPaths(files, currentFolder);
+  const handleImportClick = useCallback(
+    async (folderOverride?: string) => {
+      try {
+        const files = await pickImportAssetFiles();
+        if (files.length > 0) {
+          await onImportPaths(files, folderOverride ?? currentFolder);
+        }
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : String(err));
       }
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
-    }
-  }, [currentFolder, onImportPaths]);
-
-  const handleCreateFolder = useCallback(async () => {
-    if (!brpClient) {
-      return;
-    }
-    const trimmed = newFolderName.trim().replace(/^\/+|\/+$/g, "");
-    if (!trimmed) {
-      return;
-    }
-    const target = currentFolder ? `${currentFolder}/${trimmed}` : trimmed;
-    setBusyAction(true);
-    setActionError(null);
-    try {
-      await brpClient.createAssetFolder(target);
-      setNewFolderName("");
-      setNewFolderOpen(false);
-      await onRefreshAssets();
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusyAction(false);
-    }
-  }, [brpClient, currentFolder, newFolderName, onRefreshAssets]);
+    },
+    [currentFolder, onImportPaths],
+  );
 
   const handleMoveRename = useCallback(async () => {
     if (!brpClient || !selectedAsset) {
@@ -514,16 +540,17 @@ export function ContentBrowserPanel({
   }, [brpClient, onRefreshAssets, renamePath, selectedAsset]);
 
   const handleDelete = useCallback(
-    async (force: boolean) => {
-      if (!brpClient || !selectedAsset) {
+    async (force: boolean, explicitAsset?: AssetRecord) => {
+      const target = explicitAsset ?? selectedAsset;
+      if (!brpClient || !target) {
         return;
       }
       setBusyAction(true);
       setActionError(null);
       try {
-        await brpClient.deleteAsset(selectedAsset.uuid, force);
+        await brpClient.deleteAsset(target.uuid, force);
         setBlockedDependents(null);
-        setSelectedUuid(null);
+        setSelectedUuid((prev) => (prev === target.uuid ? null : prev));
         await onRefreshAssets();
       } catch (err) {
         if (
@@ -581,10 +608,413 @@ export function ContentBrowserPanel({
     }
   };
 
+  const unifiedItems = useMemo(() => {
+    const out: Array<
+      | { kind: "folder"; path: string; name: string }
+      | { kind: "asset"; asset: AssetRecord }
+    > = [];
+    for (const folder of visibleSubfolders) {
+      out.push({ kind: "folder", path: folder.relative_path, name: folder.name });
+    }
+    for (const asset of visibleAssets) {
+      out.push({ kind: "asset", asset });
+    }
+    return out;
+  }, [visibleSubfolders, visibleAssets]);
+
+  const getGridColumnCount = useCallback((): number => {
+    if (viewMode !== "grid") return 1;
+    const el = gridRef.current;
+    if (!el) return 4;
+    const width = el.clientWidth;
+    if (width <= 0) return 4;
+    // Grid uses repeat(auto-fill, minmax(96px, 1fr)) with 8px gap.
+    return Math.max(1, Math.floor((width + 8) / 104));
+  }, [viewMode]);
+
+  const selectUnifiedIndex = useCallback(
+    (idx: number) => {
+      const item = unifiedItems[idx];
+      if (!item) return;
+      if (item.kind === "folder") {
+        setSelectedUuid(null);
+        setSelectedFolderPath(item.path);
+      } else {
+        setSelectedFolderPath(null);
+        setSelectedUuid(item.asset.uuid);
+      }
+    },
+    [unifiedItems],
+  );
+
+  useEffect(() => {
+    if (!selectedUuid && selectedFolderPath === null) return;
+    const activeEl = mainAreaRef.current?.querySelector<HTMLElement>(
+      ".cb-card.selected, .cb-list-row.selected",
+    );
+    activeEl?.scrollIntoView({ block: "nearest" });
+  }, [selectedUuid, selectedFolderPath]);
+
+  const openContextMenuAt = useCallback(
+    (
+      x: number,
+      y: number,
+      targetFolder: string,
+      opts?: { asset?: AssetRecord; clickedFolderPath?: string; autoFocusSearch?: boolean },
+    ) => {
+      onFocusPanel?.();
+      setContextMenuState({
+        x,
+        y,
+        targetFolder,
+        asset: opts?.asset,
+        clickedFolderPath: opts?.clickedFolderPath,
+        autoFocusSearch: opts?.autoFocusSearch ?? false,
+      });
+    },
+    [onFocusPanel, setContextMenuState],
+  );
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      moveSelection(dir) {
+        if (unifiedItems.length === 0) return;
+        const currentIdx = unifiedItems.findIndex((item) =>
+          item.kind === "folder"
+            ? item.path === selectedFolderPath
+            : item.asset.uuid === selectedUuid,
+        );
+        const cols = getGridColumnCount();
+        let nextIdx: number;
+        if (currentIdx < 0) {
+          nextIdx = 0;
+        } else if (viewMode === "list") {
+          const step = dir === "down" || dir === "right" ? 1 : -1;
+          nextIdx = Math.max(0, Math.min(unifiedItems.length - 1, currentIdx + step));
+        } else {
+          const delta =
+            dir === "right" ? 1 : dir === "left" ? -1 : dir === "down" ? cols : -cols;
+          nextIdx = Math.max(0, Math.min(unifiedItems.length - 1, currentIdx + delta));
+        }
+        selectUnifiedIndex(nextIdx);
+      },
+      selectFirst() {
+        if (unifiedItems.length > 0) selectUnifiedIndex(0);
+      },
+      selectLast() {
+        if (unifiedItems.length > 0) selectUnifiedIndex(unifiedItems.length - 1);
+      },
+      activateSelected() {
+        if (selectedFolderPath !== null) {
+          onChangeFolder(selectedFolderPath);
+          setSelectedFolderPath(null);
+          return;
+        }
+        if (selectedAsset) {
+          activateAsset(selectedAsset);
+        }
+      },
+      goParentFolder() {
+        if (!currentFolder) return;
+        const parent = directParentFolder(currentFolder);
+        onChangeFolder(parent);
+        setSelectedFolderPath(null);
+      },
+      spawnSelected() {
+        if (selectedAsset && onSpawnAssetAtCenter) {
+          onSpawnAssetAtCenter(selectedAsset);
+        }
+      },
+      focusRenameSelected() {
+        if (!selectedAsset) return;
+        focusEditorWindow();
+        window.requestAnimationFrame(() => {
+          renameInputRef.current?.focus({ preventScroll: true });
+          renameInputRef.current?.select();
+        });
+      },
+      deleteSelected() {
+        if (!selectedAsset || busyAction || openModelIds.includes(selectedAsset.uuid)) {
+          return;
+        }
+        void handleDelete(false);
+      },
+      openCreateMenu() {
+        const rect = mainAreaRef.current?.getBoundingClientRect();
+        const x = rect ? rect.left + 24 : 320;
+        const y = rect ? rect.top + 24 : 420;
+        openContextMenuAt(x, y, currentFolder, { autoFocusSearch: true });
+      },
+      focusSearch() {
+        focusEditorWindow();
+        searchInputRef.current?.focus({ preventScroll: true });
+        searchInputRef.current?.select();
+      },
+    }),
+    [
+      unifiedItems,
+      selectedFolderPath,
+      selectedUuid,
+      getGridColumnCount,
+      viewMode,
+      selectUnifiedIndex,
+      selectedAsset,
+      onChangeFolder,
+      activateAsset,
+      currentFolder,
+      onSpawnAssetAtCenter,
+      busyAction,
+      openModelIds,
+      handleDelete,
+      openContextMenuAt,
+    ],
+  );
+
+  const contextMenuSections = useMemo<ContextMenuSection[]>(() => {
+    if (!cbMenu) return [];
+    const sections: ContextMenuSection[] = [];
+    const targetFolder = cbMenu.targetFolder;
+    const folderLabel = targetFolder ? `assets/${targetFolder}` : "assets/";
+
+    if (cbMenu.asset) {
+      const asset = cbMenu.asset;
+      const isOpenModel = openModelIds.includes(asset.uuid);
+      const isVfx = asset.kind === "vfx" || isVfxPath(asset.relative_path);
+      const isAgraph = isAudioGraphPath(asset.relative_path);
+      const openLabel = isVfx
+        ? "Edit VFX Effect"
+        : isAgraph
+          ? "Edit Audio DSP Graph"
+          : isEditableModel(asset)
+            ? isOpenModel
+              ? "Focus Blender Tab"
+              : "Edit in Blender"
+            : asset.kind === "script"
+              ? "Edit Visual Graph"
+              : asset.kind === "tilemap"
+                ? "Edit Tilemap"
+                : asset.kind === "scene"
+                  ? "Open Scene"
+                  : asset.kind === "audio"
+                    ? "Preview Audio"
+                    : "Spawn in Scene";
+
+      const assetItems = [
+        {
+          id: "asset:open",
+          label: openLabel,
+          hint: "Enter",
+          icon: "open",
+          onSelect: () => activateAsset(asset),
+        },
+        ...(onSpawnAssetAtCenter &&
+        (isEditableModel(asset) ||
+          isVfx ||
+          asset.kind === "prefab" ||
+          asset.kind === "image" ||
+          asset.kind === "tilemap")
+          ? [
+              {
+                id: "asset:spawn",
+                label: "Spawn in Scene",
+                hint: "s",
+                icon: "model",
+                onSelect: () => onSpawnAssetAtCenter(asset),
+              },
+            ]
+          : []),
+        {
+          id: "asset:rename",
+          label: "Rename / Move...",
+          hint: "r",
+          icon: "rename",
+          disabled: isOpenModel,
+          onSelect: () => {
+            selectAsset(asset);
+            focusEditorWindow();
+            window.requestAnimationFrame(() => {
+              renameInputRef.current?.focus({ preventScroll: true });
+              renameInputRef.current?.select();
+            });
+          },
+        },
+        {
+          id: "asset:copy",
+          label: "Copy Relative Path",
+          icon: "copy",
+          onSelect: () => {
+            if (navigator.clipboard?.writeText) {
+              void navigator.clipboard.writeText(asset.relative_path).catch(() => {});
+            }
+          },
+        },
+        {
+          id: "asset:delete",
+          label: "Delete Asset",
+          hint: "dd",
+          icon: "delete",
+          danger: true,
+          disabled: busyAction || isOpenModel,
+          onSelect: () => {
+            selectAsset(asset);
+            void handleDelete(false, asset);
+          },
+        },
+      ];
+      sections.push({
+        id: "asset_actions",
+        label: asset.name,
+        items: assetItems,
+      });
+    } else if (cbMenu.clickedFolderPath !== undefined) {
+      const folderPath = cbMenu.clickedFolderPath;
+      sections.push({
+        id: "folder_actions",
+        label: folderPath || "assets/",
+        items: [
+          {
+            id: "folder:open",
+            label: "Open Folder",
+            hint: "Enter",
+            icon: "open_folder",
+            onSelect: () => onChangeFolder(folderPath),
+          },
+        ],
+      });
+    }
+
+    const createItems = [];
+    if (onRequestCreateObject) {
+      createItems.push(
+        {
+          id: "create:model",
+          label: "3D Model (Blender .glb)",
+          hint: "Space c m",
+          keywords: "new model glb blender 3d mesh",
+          icon: "model",
+          disabled: !canCreateModel || !snapshot || busyAction,
+          onSelect: () => onRequestCreateObject("model", targetFolder),
+        },
+        {
+          id: "create:vfx",
+          label: "VFX Particle Effect (.vfx.ron)",
+          hint: "Space c v",
+          keywords: "new vfx particles gpu effect",
+          icon: "vfx",
+          disabled: !canCreateVfx || !snapshot || busyAction,
+          onSelect: () => onRequestCreateObject("vfx", targetFolder),
+        },
+        {
+          id: "create:audio",
+          label: "Audio DSP Graph (.agraph.ron)",
+          hint: "Space c a",
+          keywords: "new audio sound dsp music firewheel",
+          icon: "audio",
+          disabled: !canCreateAudioGraph || !snapshot || busyAction,
+          onSelect: () => onRequestCreateObject("audio_graph", targetFolder),
+        },
+        {
+          id: "create:script",
+          label: "Visual Script (.rhai)",
+          hint: "Space c s",
+          keywords: "new visual script code blueprint graph",
+          icon: "script",
+          disabled: !canCreateVisualScript || !snapshot || busyAction,
+          onSelect: () => onRequestCreateObject("visual_script", targetFolder),
+        },
+      );
+    }
+    if (onEditTilemap) {
+      createItems.push({
+        id: "create:tilemap",
+        label: "Tilemap (2D Grid)",
+        hint: "Space c t",
+        keywords: "new tilemap 2d tiles",
+        icon: "tilemap",
+        disabled: !snapshot || busyAction,
+        onSelect: () => {
+          if (targetFolder !== currentFolder) {
+            onChangeFolder(targetFolder);
+          }
+          onEditTilemap(null);
+        },
+      });
+    }
+    if (onRequestCreateObject) {
+      createItems.push({
+        id: "create:folder",
+        label: "New Folder",
+        hint: "Space c f",
+        keywords: "mkdir directory",
+        icon: "folder",
+        disabled: !brpClient || busyAction,
+        onSelect: () => onRequestCreateObject("folder", targetFolder),
+      });
+    }
+
+    if (createItems.length > 0) {
+      sections.push({
+        id: "create_basic_asset",
+        label: `Create Asset in ${folderLabel}`,
+        items: createItems,
+      });
+    }
+
+    sections.push({
+      id: "content_tools",
+      label: "Import & Sync",
+      items: [
+        {
+          id: "tool:import",
+          label: "Import Asset(s)...",
+          icon: "import",
+          disabled: !brpClient || busyAction,
+          onSelect: () => void handleImportClick(targetFolder),
+        },
+        {
+          id: "tool:rescan",
+          label: "Rescan Project Assets",
+          icon: "rescan",
+          disabled: !brpClient || busyAction,
+          onSelect: () => void brpClient?.rescanAssets().then(() => onRefreshAssets()),
+        },
+      ],
+    });
+
+    return sections;
+  }, [
+    cbMenu,
+    openModelIds,
+    activateAsset,
+    onSpawnAssetAtCenter,
+    busyAction,
+    handleDelete,
+    onChangeFolder,
+    onRequestCreateObject,
+    canCreateModel,
+    canCreateVfx,
+    canCreateAudioGraph,
+    canCreateVisualScript,
+    snapshot,
+    onEditTilemap,
+    currentFolder,
+    brpClient,
+    handleImportClick,
+    onRefreshAssets,
+  ]);
+
+  function handleBackgroundContextMenu(event: ReactMouseEvent<HTMLDivElement>) {
+    event.preventDefault();
+    openContextMenuAt(event.clientX, event.clientY, currentFolder);
+  }
+
   return (
-    <div className="content-browser-root">
+    <div
+      className={`content-browser-root ${vimPanelFocused ? "vim-panel-focused" : ""}`}
+      onPointerDown={() => onFocusPanel?.()}
+    >
       <div className="cb-toolbar">
-        {onEditTilemap && <button title="Create a tilemap in this folder" onClick={() => onEditTilemap(null)}>+ Tilemap</button>}
         <div className="cb-breadcrumbs">
           <button
             type="button"
@@ -610,11 +1040,36 @@ export function ContentBrowserPanel({
         <div className="cb-search-box">
           <Search size={12} />
           <input
+            ref={searchInputRef}
             type="text"
             className="text-input cb-search-input"
-            placeholder="Filter assets or tags..."
+            placeholder="Filter assets... (/)"
             value={search}
+            onPointerDown={() => focusEditorWindow()}
+            onFocus={() => {
+              focusEditorWindow();
+              onFocusPanel?.();
+            }}
             onChange={(e) => setSearch(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                e.stopPropagation();
+                const hasVisibleSelection = unifiedItems.some((item) =>
+                  item.kind === "folder"
+                    ? item.path === selectedFolderPath
+                    : item.asset.uuid === selectedUuid,
+                );
+                if (!hasVisibleSelection && unifiedItems.length > 0) {
+                  selectUnifiedIndex(0);
+                }
+                e.currentTarget.blur();
+              } else if (e.key === "Escape") {
+                e.stopPropagation();
+                setSearch("");
+                e.currentTarget.blur();
+              }
+            }}
           />
         </div>
 
@@ -635,81 +1090,9 @@ export function ContentBrowserPanel({
           <button
             type="button"
             className="ghost-btn"
-            disabled={!onCreateVfx || !snapshot || busyAction}
-            title="Create a new GPU VFX particle effect (.vfx.ron)"
-            onClick={() => {
-              setNewFolderOpen(false);
-              setModelName(null);
-              setScriptName(null);
-              setAudioGraphName(null);
-              setVfxName((prev) => (prev === null ? "new_effect" : null));
-            }}
-          >
-            <Sparkles size={13} /> New VFX
-          </button>
-          <button
-            type="button"
-            className="ghost-btn"
-            disabled={!onCreateAudioGraph || !snapshot || busyAction}
-            title="Create a new Firewheel DSP audio graph (.agraph.ron)"
-            onClick={() => {
-              setNewFolderOpen(false);
-              setModelName(null);
-              setScriptName(null);
-              setVfxName(null);
-              setAudioGraphName((prev) => (prev === null ? "new_audio_graph" : null));
-            }}
-          >
-            <AudioWaveform size={13} /> New Audio Graph
-          </button>
-          <button
-            type="button"
-            className="ghost-btn"
-            disabled={!onCreateVisualScript || !snapshot || busyAction}
-            title="Create a new visual script graph compiled to .rhai"
-            onClick={() => {
-              setNewFolderOpen(false);
-              setModelName(null);
-              setAudioGraphName(null);
-              setScriptName((prev) => (prev === null ? "new_script" : null));
-            }}
-          >
-            <FileCode2 size={13} /> New Visual Script
-          </button>
-          <button
-            type="button"
-            className="ghost-btn"
-            disabled={!onCreateModel || !snapshot || busyAction}
-            title={
-              onCreateModel
-                ? "Create a new Blender .glb model in this folder"
-                : "New Model requires the desktop editor with an active project"
-            }
-            onClick={() => {
-              setNewFolderOpen(false);
-              setScriptName(null);
-              setAudioGraphName(null);
-              setModelName((prev) => (prev === null ? "New Model" : null));
-            }}
-          >
-            <Box size={13} /> New Model
-          </button>
-          <button
-            type="button"
-            className="ghost-btn"
-            disabled={!brpClient || busyAction}
-            onClick={() => { setModelName(null); setScriptName(null); setAudioGraphName(null); setNewFolderOpen((open) => !open); }}
-            title="New folder inside current directory"
-          >
-            <FolderPlus size={13} />
-            Folder
-          </button>
-          <button
-            type="button"
-            className="ghost-btn"
             disabled={!brpClient || busyAction}
             onClick={() => void handleImportClick()}
-            title="Import PNG/glTF/RON/Rhai/Audio files into current folder"
+            title="Import PNG/glTF/RON/Rhai/Audio files into current folder (Right-click browser to create assets)"
           >
             <Upload size={13} />
             Import
@@ -734,159 +1117,6 @@ export function ContentBrowserPanel({
         </div>
       </div>
 
-      {newFolderOpen && (
-        <div className="cb-inline-bar">
-          <input
-            type="text"
-            className="text-input"
-            placeholder="New folder name (e.g. textures/ui)..."
-            value={newFolderName}
-            onChange={(e) => setNewFolderName(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                void handleCreateFolder();
-              } else if (e.key === "Escape") {
-                setNewFolderOpen(false);
-              }
-            }}
-          />
-          <button
-            type="button"
-            className="primary-btn"
-            disabled={busyAction}
-            onClick={() => void handleCreateFolder()}
-          >
-            Create
-          </button>
-          <button
-            type="button"
-            className="ghost-btn"
-            onClick={() => setNewFolderOpen(false)}
-          >
-            Cancel
-          </button>
-        </div>
-      )}
-
-      {modelName !== null && (
-        <form className="cb-inline-bar" onSubmit={(e) => { e.preventDefault(); void createModel(); }}>
-          <input
-            autoFocus
-            className="text-input"
-            aria-label="New model name"
-            value={modelName}
-            disabled={busyAction}
-            onFocus={(e) => e.target.select()}
-            onChange={(e) => setModelName(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Escape") setModelName(null);
-            }}
-          />
-          <span className="muted">.glb</span>
-          <button type="submit" className="primary-btn" disabled={busyAction}>
-            {busyAction ? "Creating…" : "Create model"}
-          </button>
-          <button
-            type="button"
-            className="ghost-btn"
-            disabled={busyAction}
-            onClick={() => setModelName(null)}
-          >
-            Cancel
-          </button>
-        </form>
-      )}
-
-      {scriptName !== null && (
-        <form className="cb-inline-bar" onSubmit={(e) => { e.preventDefault(); createVisualScript(); }}>
-          <span className="muted">{currentFolder || "scripts"}/</span>
-          <input
-            autoFocus
-            className="text-input"
-            aria-label="New visual script name"
-            value={scriptName}
-            disabled={busyAction}
-            onFocus={(e) => e.target.select()}
-            onChange={(e) => setScriptName(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Escape") setScriptName(null);
-            }}
-          />
-          <span className="muted">.rhai</span>
-          <button type="submit" className="primary-btn" disabled={busyAction}>
-            Create Visual Script
-          </button>
-          <button
-            type="button"
-            className="ghost-btn"
-            disabled={busyAction}
-            onClick={() => setScriptName(null)}
-          >
-            Cancel
-          </button>
-        </form>
-      )}
-
-      {audioGraphName !== null && (
-        <form className="cb-inline-bar" onSubmit={(e) => { e.preventDefault(); createAudioGraph(); }}>
-          <span className="muted">{currentFolder || "audio"}/</span>
-          <input
-            autoFocus
-            className="text-input"
-            aria-label="New audio graph name"
-            value={audioGraphName}
-            disabled={busyAction}
-            onFocus={(e) => e.target.select()}
-            onChange={(e) => setAudioGraphName(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Escape") setAudioGraphName(null);
-            }}
-          />
-          <span className="muted">.agraph.ron</span>
-          <button type="submit" className="primary-btn" disabled={busyAction}>
-            Create Audio Graph
-          </button>
-          <button
-            type="button"
-            className="ghost-btn"
-            disabled={busyAction}
-            onClick={() => setAudioGraphName(null)}
-          >
-            Cancel
-          </button>
-        </form>
-      )}
-
-      {vfxName !== null && (
-        <form className="cb-inline-bar" onSubmit={(e) => { e.preventDefault(); createVfx(); }}>
-          <span className="muted">{currentFolder || "vfx"}/</span>
-          <input
-            autoFocus
-            className="text-input"
-            aria-label="New VFX effect name"
-            value={vfxName}
-            disabled={busyAction}
-            onFocus={(e) => e.target.select()}
-            onChange={(e) => setVfxName(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Escape") setVfxName(null);
-            }}
-          />
-          <span className="muted">.vfx.ron</span>
-          <button type="submit" className="primary-btn" disabled={busyAction}>
-            Create VFX Effect
-          </button>
-          <button
-            type="button"
-            className="ghost-btn"
-            disabled={busyAction}
-            onClick={() => setVfxName(null)}
-          >
-            Cancel
-          </button>
-        </form>
-      )}
-
       {actionError && (
         <div className="cb-error-bar">
           <span>{actionError}</span>
@@ -902,11 +1132,22 @@ export function ContentBrowserPanel({
 
       <div className="cb-body">
         {/* Left folder tree */}
-        <div className="cb-folder-tree">
+        <div
+          className="cb-folder-tree"
+          onContextMenu={(e) => {
+            e.preventDefault();
+            openContextMenuAt(e.clientX, e.clientY, currentFolder);
+          }}
+        >
           <button
             type="button"
             className={`cb-tree-item ${currentFolder === "" ? "selected" : ""}`}
             onClick={() => onChangeFolder("")}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              openContextMenuAt(e.clientX, e.clientY, "", { clickedFolderPath: "" });
+            }}
           >
             <Folder size={13} />
             <span>assets/</span>
@@ -920,6 +1161,13 @@ export function ContentBrowserPanel({
                 className={`cb-tree-item ${currentFolder === folder.relative_path ? "selected" : ""}`}
                 style={{ paddingLeft: `${12 + depth * 12}px` }}
                 onClick={() => onChangeFolder(folder.relative_path)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  openContextMenuAt(e.clientX, e.clientY, folder.relative_path, {
+                    clickedFolderPath: folder.relative_path,
+                  });
+                }}
               >
                 <Folder size={13} />
                 <span className="truncate">{folder.name}</span>
@@ -929,23 +1177,38 @@ export function ContentBrowserPanel({
         </div>
 
         {/* Center grid/list */}
-        <div className="cb-main-area">
+        <div
+          ref={mainAreaRef}
+          className="cb-main-area"
+          onContextMenu={handleBackgroundContextMenu}
+        >
           {!snapshot ? (
             <div className="empty-state">
               Start an engine project to browse project assets.
             </div>
           ) : visibleSubfolders.length === 0 && visibleAssets.length === 0 ? (
             <div className="empty-state">
-              Empty folder. Drop files from OS or click Import.
+              Empty folder. Right-click to create assets (Model, VFX, Audio, Script, Folder...) or drop files to import.
             </div>
           ) : viewMode === "grid" ? (
-            <div className="cb-grid">
+            <div ref={gridRef} className="cb-grid">
               {visibleSubfolders.map((folder) => (
                 <div
                   key={`dir:${folder.relative_path}`}
-                  className="cb-card cb-folder-card"
+                  className={`cb-card cb-folder-card ${
+                    selectedFolderPath === folder.relative_path ? "selected" : ""
+                  }`}
+                  onClick={() => selectFolderCard(folder.relative_path)}
                   onDoubleClick={() => onChangeFolder(folder.relative_path)}
-                  title={`Open folder '${folder.relative_path}'`}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    selectFolderCard(folder.relative_path);
+                    openContextMenuAt(e.clientX, e.clientY, folder.relative_path, {
+                      clickedFolderPath: folder.relative_path,
+                    });
+                  }}
+                  title={`Open folder '${folder.relative_path}' (Right-click for actions)`}
                 >
                   <div className="cb-thumb-box">
                     <Folder size={34} className="cb-folder-glyph" />
@@ -992,6 +1255,12 @@ export function ContentBrowserPanel({
                     onDragEnd={() => clearDraggedAsset()}
                     onClick={() => selectAsset(asset)}
                     onDoubleClick={() => activateAsset(asset)}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      selectAsset(asset);
+                      openContextMenuAt(e.clientX, e.clientY, currentFolder, { asset });
+                    }}
                     title={`${asset.relative_path}\nUUID: ${asset.uuid}\n${modelHint}${dragHint}`}
                   >
                     <div className="cb-thumb-box">
@@ -1052,8 +1321,19 @@ export function ContentBrowserPanel({
               {visibleSubfolders.map((folder) => (
                 <div
                   key={`dir:${folder.relative_path}`}
-                  className="cb-list-row"
+                  className={`cb-list-row ${
+                    selectedFolderPath === folder.relative_path ? "selected" : ""
+                  }`}
+                  onClick={() => selectFolderCard(folder.relative_path)}
                   onDoubleClick={() => onChangeFolder(folder.relative_path)}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    selectFolderCard(folder.relative_path);
+                    openContextMenuAt(e.clientX, e.clientY, folder.relative_path, {
+                      clickedFolderPath: folder.relative_path,
+                    });
+                  }}
                 >
                   <Folder size={14} />
                   <span className="cb-list-name">{folder.name}</span>
@@ -1074,6 +1354,12 @@ export function ContentBrowserPanel({
                     onDragEnd={() => clearDraggedAsset()}
                     onClick={() => selectAsset(asset)}
                     onDoubleClick={() => activateAsset(asset)}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      selectAsset(asset);
+                      openContextMenuAt(e.clientX, e.clientY, currentFolder, { asset });
+                    }}
                   >
                     {isAudioGraph ? (
                       <AudioWaveform size={14} className="cb-kind-icon kind-agraph" />
@@ -1355,10 +1641,22 @@ export function ContentBrowserPanel({
               <label className="muted">Relative Path / Rename</label>
               <div className="cb-inline-bar compact">
                 <input
+                  ref={renameInputRef}
                   type="text"
                   className="text-input"
                   value={renamePath}
+                  onPointerDown={() => focusEditorWindow()}
+                  onFocus={() => focusEditorWindow()}
                   onChange={(e) => setRenamePath(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      void handleMoveRename();
+                    } else if (e.key === "Escape") {
+                      e.stopPropagation();
+                      e.currentTarget.blur();
+                    }
+                  }}
                 />
                 <button
                   type="button"
@@ -1627,6 +1925,8 @@ export function ContentBrowserPanel({
                     type="text"
                     className="text-input"
                     value={tagsDraft}
+                    onPointerDown={() => focusEditorWindow()}
+                    onFocus={() => focusEditorWindow()}
                     onChange={(e) => setTagsDraft(e.target.value)}
                   />
                   <button
@@ -1643,6 +1943,20 @@ export function ContentBrowserPanel({
           </div>
         )}
       </div>
+
+      <ContextMenu
+        open={cbMenu !== null}
+        x={cbMenu?.x ?? 0}
+        y={cbMenu?.y ?? 0}
+        width={265}
+        title={cbMenu?.asset ? cbMenu.asset.name : "Content Browser"}
+        searchable
+        searchPlaceholder="Search assets & actions..."
+        autoFocusSearch={cbMenu?.autoFocusSearch ?? false}
+        sections={contextMenuSections}
+        onClose={closeContextMenu}
+        renderIcon={renderCbMenuIcon}
+      />
     </div>
   );
 }

@@ -1,0 +1,20 @@
+(
+    schema_version: 1, name: "West", world_mode: "3d",
+    world: (resources: {}, entities: {
+        4294967294: (components: {
+            "engine_scene::components::SceneEntity": (),
+            "engine_core::guid::EntityGuid": ("ed000000-0000-4000-8000-000000000010"),
+            "bevy_ecs::name::Name": "West landmark",
+            "bevy_camera::visibility::Visibility": Inherited,
+            "bevy_transform::components::transform::Transform": (translation: (-2.0, 1.0, 0.0), rotation: (0.0, 0.0, 0.0, 1.0), scale: (1.0, 1.0, 1.0)),
+        }),
+        4294967293: (components: {
+            "engine_scene::components::SceneEntity": (),
+            "engine_core::guid::EntityGuid": ("ed000000-0000-4000-8000-000000000011"),
+            "bevy_ecs::name::Name": "West cube",
+            "bevy_ecs::hierarchy::ChildOf": (4294967294),
+            "engine_scene::components::MeshPrimitive3d": Cube(size: (1.5, 1.5, 1.5)),
+            "engine_scene::components::StandardMaterialDesc": (base_color: Srgba((red: 1.0, green: 0.65, blue: 0.1, alpha: 1.0)), base_color_texture: None, metallic: 0.0, perceptual_roughness: 0.8, emissive: (red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0)),
+        }),
+    }),
+)

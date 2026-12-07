@@ -1,0 +1,5 @@
+(
+    schema_version: 1, uuid: ("ed100000-0000-4000-8000-000000000001"), kind: world_partition,
+    source_hash: "16936545ad824ca4c4e04e730bea7bc0669a53c52e12bfc61b012a316b21b83d",
+    tags: [], dependencies: [], import_settings: (kind: "generic"),
+)

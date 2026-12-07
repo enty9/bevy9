@@ -530,6 +530,13 @@ type SceneOverlayItem<'a> = (
     SceneOverlayHelpers<'a>,
 );
 
+/// Muted semi-transparent amber used for selected entity outlines so they stay legible
+/// without overpowering the scene or triggering HDR bloom glare.
+pub const SELECTION_OUTLINE_COLOR: Color = Color::srgba(0.78, 0.54, 0.24, 0.52);
+
+/// Subtle semi-transparent blue used for hovered entity outlines.
+pub const HOVER_OUTLINE_COLOR: Color = Color::srgba(0.42, 0.66, 0.80, 0.36);
+
 /// Draws 2D/3D helper icons (lights/cameras) and shape-aware selection outlines.
 pub(crate) fn draw_editor_helper_icons_and_selection(
     config: Res<ViewportConfig>,
@@ -540,8 +547,8 @@ pub(crate) fn draw_editor_helper_icons_and_selection(
     vis_query: Query<(&Visibility, Option<&ChildOf>)>,
     cam3d_query: Query<&GlobalTransform, With<EditorCamera3d>>,
 ) {
-    let selected_color = Color::srgb(1.0, 0.62, 0.12);
-    let hover_color = Color::srgba(0.45, 0.85, 1.0, 0.85);
+    let selected_color = SELECTION_OUTLINE_COLOR;
+    let hover_color = HOVER_OUTLINE_COLOR;
     let cam3d_pos = cam3d_query.iter().next().map(GlobalTransform::translation);
 
     for (
@@ -1289,4 +1296,18 @@ pub(crate) fn draw_transform_gizmos_system(
         .unwrap_or(Vec3::ZERO);
 
     gizmo_state.draw(&mut gizmos, config.camera_mode, cam_proj, cam_pos, &targets);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selection_and_hover_outline_colors_are_subdued_and_semitransparent() {
+        let sel = SELECTION_OUTLINE_COLOR.to_srgba();
+        assert!(sel.red < 0.85 && sel.alpha < 0.65 && sel.alpha > 0.3);
+
+        let hov = HOVER_OUTLINE_COLOR.to_srgba();
+        assert!(hov.alpha < sel.alpha && hov.alpha > 0.2);
+    }
 }

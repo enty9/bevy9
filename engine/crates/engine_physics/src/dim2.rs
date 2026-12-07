@@ -34,6 +34,9 @@ fn point(v: Vec2) -> Point<f32> {
 fn from_vector(v: Vector<f32>) -> Vec2 {
     Vec2::new(v.x, v.y)
 }
+fn shift_to_vec3(v: Vec2) -> Vec3 {
+    v.extend(0.)
+}
 fn debug_point(p: Point<f32>) -> Vec3 {
     Vec3::new(p.x, p.y, 0.)
 }

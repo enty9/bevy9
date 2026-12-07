@@ -9,7 +9,7 @@ pub mod gpu_particles;
 pub mod lighting_2d;
 pub mod sim_cpu;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use bevy_app::{App, Last, Plugin, PostStartup, PostUpdate, Update};
 use bevy_asset::{AssetApp, AssetEvent, AssetServer, Assets, Handle};
@@ -26,6 +26,7 @@ use bevy_ecs::{
 };
 use bevy_gizmos::config::GizmoConfigStore;
 use bevy_image::{Image, ImageLoaderSettings, ImageSampler};
+use bevy_math::{DVec3, Vec3};
 use bevy_render::RenderApp;
 use bevy_time::Time;
 use bevy_transform::TransformSystems;
@@ -111,6 +112,34 @@ pub struct VfxBurstQueue {
     pub global_burst: Option<Option<u32>>,
 }
 
+/// Floating-origin displacement forwarded to world-space GPU particle compute passes.
+#[derive(Resource, Debug, Default, Clone, PartialEq)]
+pub struct VfxOriginShift {
+    /// Accumulated local-space shift delta to subtract from alive world-space GPU particles
+    /// on the next extraction/compute dispatch. Cleared once consumed.
+    pub pending_delta: Vec3,
+    /// Total accumulated floating-origin world offset used to adjust world-space analytical planes.
+    pub world_offset: DVec3,
+    /// Entities excluded from floating-origin shifting (e.g. `OriginPinned` subtrees).
+    pub pinned_entities: HashSet<Entity>,
+}
+
+impl VfxOriginShift {
+    /// Records a floating-origin recenter shift `delta` and updated `world_offset`.
+    pub fn record_shift(&mut self, delta: Vec3, world_offset: DVec3) {
+        if delta.is_finite() && world_offset.is_finite() {
+            self.pending_delta += delta;
+            self.world_offset = world_offset;
+        }
+    }
+
+    /// Replaces the set of entities excluded from world-space particle and plane shifts.
+    pub fn set_pinned_entities(&mut self, pinned: impl IntoIterator<Item = Entity>) {
+        self.pinned_entities.clear();
+        self.pinned_entities.extend(pinned);
+    }
+}
+
 impl VfxBurstQueue {
     /// Queues an immediate burst on `entity` for the next GPU compute dispatch.
     pub fn trigger_entity(&mut self, entity: Entity, count_override: Option<u32>) {
@@ -178,6 +207,9 @@ pub fn reset_vfx_runtime_state(world: &mut World) {
         queue.per_entity.clear();
         queue.global_burst = None;
     }
+    if let Some(mut shift) = world.get_resource_mut::<VfxOriginShift>() {
+        *shift = VfxOriginShift::default();
+    }
     let mut resolved = world.query::<&mut ResolvedVfxEffect>();
     for mut r in resolved.iter_mut(world) {
         r.needs_gpu_reset = true;
@@ -195,6 +227,7 @@ impl Plugin for EngineVfxPlugin {
         register_components(app);
         app.init_resource::<VfxOptions>()
             .init_resource::<VfxBurstQueue>()
+            .init_resource::<VfxOriginShift>()
             .init_resource::<VfxRuntimeStats>();
 
         if app.world().contains_resource::<AssetServer>() {
@@ -511,10 +544,12 @@ fn update_vfx_runtime_stats(
 /// `ExtractSchedule` consumes and clears transient burst/reset flags deterministically).
 fn clear_headless_vfx_transient_flags(
     mut bursts: ResMut<VfxBurstQueue>,
+    mut origin_shift: ResMut<VfxOriginShift>,
     mut resolved: Query<&mut ResolvedVfxEffect>,
 ) {
     bursts.per_entity.clear();
     bursts.global_burst = None;
+    origin_shift.pending_delta = Vec3::ZERO;
     for mut r in &mut resolved {
         r.spawn_burst_on_init = false;
         r.needs_gpu_reset = false;

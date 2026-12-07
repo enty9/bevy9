@@ -32,7 +32,7 @@ use bevy_app::{App, FixedUpdate, Plugin, PostUpdate, PreUpdate, Update};
 use bevy_ecs::{
     observer::On,
     schedule::{common_conditions::resource_exists, IntoScheduleConfigs},
-    system::{In, Res},
+    system::{In, Res, ResMut},
     world::World,
 };
 use bevy_gizmos::gizmos::GizmoStorage;
@@ -114,9 +114,50 @@ impl Plugin for EditorBridgePlugin {
             PostUpdate,
             engine_physics::PhysicsDebugSyncSet.run_if(pie::is_editing),
         );
-        app.configure_sets(FixedUpdate,
-            (engine_scene::SpriteAnimationSystems, engine_scene::ModelAnimationSystems, engine_navigation::NavigationSystems)
+        app.configure_sets(
+            FixedUpdate,
+            (
+                engine_scene::SpriteAnimationSystems,
+                engine_scene::ModelAnimationSystems,
+                engine_navigation::NavigationSystems,
+                engine_world::StreamingSystems,
+            )
                 .run_if(|session: Res<PieSessionState>| session.is_simulating()),
+        );
+        app.add_observer(
+            |event: On<engine_world::OriginShifted>,
+             pie: Option<Res<PieSessionState>>,
+             cam_state: Option<ResMut<engine_render::camera::EditorCameraState>>,
+             mut cam3d: bevy_ecs::system::Query<
+                 &mut bevy_transform::components::Transform,
+                 (
+                     bevy_ecs::query::With<engine_render::camera::EditorCamera3d>,
+                     bevy_ecs::query::Without<engine_render::camera::EditorCamera2d>,
+                 ),
+             >,
+             mut cam2d: bevy_ecs::system::Query<
+                 &mut bevy_transform::components::Transform,
+                 (
+                     bevy_ecs::query::With<engine_render::camera::EditorCamera2d>,
+                     bevy_ecs::query::Without<engine_render::camera::EditorCamera3d>,
+                 ),
+             >| {
+                if pie.is_some_and(|session| session.is_active())
+                    && let Some(mut cam_state) = cam_state
+                {
+                    let delta = event.event().delta;
+                    cam_state.focus -= delta;
+                    cam_state.center_2d -= delta.truncate();
+                    let desired_3d = cam_state.compute_3d_transform();
+                    let desired_2d = cam_state.compute_2d_transform();
+                    for mut tfm in &mut cam3d {
+                        *tfm = desired_3d;
+                    }
+                    for mut tfm in &mut cam2d {
+                        *tfm = desired_2d;
+                    }
+                }
+            },
         );
 
         app.add_systems(

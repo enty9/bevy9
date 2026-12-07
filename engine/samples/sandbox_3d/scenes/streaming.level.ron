@@ -1,0 +1,27 @@
+(
+    schema_version: 1, name: "World Partition", world_mode: "3d",
+    world: (resources: {}, entities: {
+        4294967294: (components: {
+            "engine_scene::components::SceneEntity": (),
+            "engine_core::guid::EntityGuid": ("ed000000-0000-4000-8000-000000000001"),
+            "bevy_ecs::name::Name": "Streaming probe (A/D)",
+            "bevy_transform::components::transform::Transform": (translation: (-2.0, 0.0, 1.0), rotation: (0.0, 0.0, 0.0, 1.0), scale: (1.0, 1.0, 1.0)),
+            "engine_world::StreamingSource": (partition: Some(("ed100000-0000-4000-8000-000000000001"))),
+            "engine_scripting::component::ScriptComponent": (enabled: true, script: Some(("ed100000-0000-4000-8000-000000000004")), properties: (values: {})),
+        }),
+        4294967293: (components: {
+            "engine_scene::components::SceneEntity": (),
+            "engine_core::guid::EntityGuid": ("ed000000-0000-4000-8000-000000000002"),
+            "bevy_ecs::name::Name": "Camera",
+            "bevy_transform::components::transform::Transform": (translation: (0.0, 4.0, 10.0), rotation: (-0.15, 0.0, 0.0, 0.988686), scale: (1.0, 1.0, 1.0)),
+            "engine_scene::components::SceneCamera3d": (active: true, fov_degrees: 52.0),
+        }),
+        4294967292: (components: {
+            "engine_scene::components::SceneEntity": (),
+            "engine_core::guid::EntityGuid": ("ed000000-0000-4000-8000-000000000003"),
+            "bevy_ecs::name::Name": "Sun",
+            "bevy_transform::components::transform::Transform": (translation: (4.0, 8.0, 5.0), rotation: (-0.4086679, 0.2983547, 0.14335296, 0.8505439), scale: (1.0, 1.0, 1.0)),
+            "engine_scene::components::SceneDirectionalLight": (color: Srgba((red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)), illuminance: 12000.0, shadows_enabled: true),
+        }),
+    }),
+)

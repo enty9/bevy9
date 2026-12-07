@@ -244,6 +244,7 @@ fn render_asset_thumbnail(job: &ThumbnailJob) -> RgbaImage {
         | AssetKind::Vfx
         | AssetKind::NavMesh
         | AssetKind::BehaviorTree
+        | AssetKind::WorldPartition
         | AssetKind::Unknown => render_badge_thumbnail(job.kind),
     }
 }
@@ -541,6 +542,7 @@ fn render_badge_thumbnail(kind: AssetKind) -> RgbaImage {
         AssetKind::Vfx => Rgba([255, 148, 66, 255]),
         AssetKind::NavMesh => Rgba([52, 216, 145, 255]),
         AssetKind::BehaviorTree => Rgba([132, 212, 98, 255]),
+        AssetKind::WorldPartition => Rgba([224, 172, 88, 255]),
         AssetKind::Unknown => Rgba([142, 150, 165, 255]),
     };
 

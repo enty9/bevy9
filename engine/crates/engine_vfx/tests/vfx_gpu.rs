@@ -1521,3 +1521,556 @@ fn gpu_burst_queue_consecutive_frames_do_not_double_fire() {
         "Emitter B burst must render bright pixels on right side, got {right_bright}"
     );
 }
+
+#[test]
+#[ignore = "requires a GPU render adapter (no display or window needed)"]
+fn gpu_world_space_particles_shift_seamlessly_with_vfx_origin_shift() {
+    use bevy::math::DVec3;
+    use engine_protocol::{VfxEffectSpec, VfxSimSpace};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut spec = VfxEffectSpec::starter_sparks_3d();
+    spec.sim_space = VfxSimSpace::World;
+    spec.emitters[0].spawn_rate = 0.0;
+    spec.emitters[0].burst_count = 0;
+    spec.emitters[0].burst_interval = 0.0;
+    spec.emitters[0].lifetime_min = 10.0;
+    spec.emitters[0].lifetime_max = 10.0;
+    spec.emitters[0].initial_speed_min = 0.0;
+    spec.emitters[0].initial_speed_max = 0.0;
+    spec.emitters[0].initial_size_min = 1.6;
+    spec.emitters[0].initial_size_max = 1.6;
+    spec.emitters[0].modules.clear();
+    let ron = engine_vfx::serialize_vfx_ron(&spec).unwrap();
+    std::fs::write(dir.path().join("stationary.vfx.ron"), ron).unwrap();
+
+    let mut app = App::new();
+    app.add_plugins(
+        DefaultPlugins
+            .set(AssetPlugin {
+                file_path: dir.path().to_string_lossy().into_owned(),
+                watch_for_changes_override: Some(false),
+                use_asset_processor_override: Some(false),
+                ..default()
+            })
+            .set(WindowPlugin {
+                primary_window: None,
+                exit_condition: ExitCondition::DontExit,
+                ..default()
+            })
+            .set(RenderPlugin {
+                synchronous_pipeline_compilation: true,
+                ..default()
+            })
+            .disable::<bevy::log::LogPlugin>()
+            .disable::<WinitPlugin>()
+            .disable::<PipelinedRenderingPlugin>(),
+    )
+    .insert_resource(ClearColor(Color::BLACK))
+    .insert_resource(VfxOptions::from_settings(
+        VfxSettings {
+            enabled: true,
+            lighting_2d: false,
+            max_particles_per_emitter: 1024,
+            shadow_ray_steps: 32,
+        },
+        true,
+        false,
+        false,
+    ))
+    .add_plugins(EngineVfxPlugin);
+
+    let mut image = Image::new_fill(
+        Extent3d {
+            width: 128,
+            height: 128,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        &[0, 0, 0, 255],
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::default(),
+    );
+    image.texture_descriptor.usage =
+        TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_SRC | TextureUsages::RENDER_ATTACHMENT;
+    let target = app.world_mut().resource_mut::<Assets<Image>>().add(image);
+    let pixels: Arc<Mutex<Option<Vec<u8>>>> = Arc::new(Mutex::new(None));
+    let capture = pixels.clone();
+    app.world_mut()
+        .spawn(Readback::texture(target.clone()))
+        .observe(move |ev: On<ReadbackComplete>| {
+            if let Ok(mut guard) = capture.lock() {
+                *guard = Some(ev.data.clone());
+            }
+        });
+
+    let camera = app
+        .world_mut()
+        .spawn((
+            Camera3d::default(),
+            Camera::default(),
+            RenderTarget::from(target),
+            Transform::from_xyz(1000.0, 0.0, 6.0)
+                .looking_at(Vec3::new(1000.0, 0.0, 0.0), Vec3::Y),
+        ))
+        .id();
+    let emitter = app
+        .world_mut()
+        .spawn((
+            Transform::from_xyz(1000.0, 0.0, 0.0),
+            Visibility::default(),
+            VfxEmitter {
+                effect_path: "stationary.vfx.ron".to_owned(),
+                playing: true,
+                looping: true,
+                ..default()
+            },
+        ))
+        .id();
+
+    app.finish();
+    app.cleanup();
+
+    // Wait for asset load, then spawn a single world-space burst at X = 1000.
+    let _ = pump_frames(&mut app, &pixels, 8);
+    app.world_mut()
+        .resource_mut::<engine_vfx::VfxBurstQueue>()
+        .trigger_entity(emitter, Some(16));
+    let before = pump_frames(&mut app, &pixels, 3);
+    let count_bright = |buf: &[u8]| {
+        buf.chunks_exact(4)
+            .filter(|px| u16::from(px[0]) + u16::from(px[1]) + u16::from(px[2]) > 40)
+            .count()
+    };
+    let bright_before = count_bright(&before);
+    assert!(
+        bright_before > 30,
+        "world-space burst at X=1000 must render bright pixels before shift, got {bright_before}"
+    );
+
+    // Shift camera, emitter, and live GPU particle buffer by -1000 without spawning any new particles.
+    let delta = Vec3::new(1000.0, 0.0, 0.0);
+    app.world_mut().get_mut::<Transform>(camera).unwrap().translation -= delta;
+    app.world_mut().get_mut::<Transform>(emitter).unwrap().translation -= delta;
+    app.world_mut()
+        .resource_mut::<engine_vfx::VfxOriginShift>()
+        .record_shift(delta, DVec3::new(1000.0, 0.0, 0.0));
+
+    let after = pump_frames(&mut app, &pixels, 3);
+    assert_eq!(
+        app.world().resource::<engine_vfx::VfxOriginShift>().pending_delta,
+        Vec3::ZERO,
+        "ExtractSchedule must drain VfxOriginShift.pending_delta after GPU compute consumes it"
+    );
+    let bright_after = count_bright(&after);
+    assert!(
+        bright_after > 30,
+        "already-alive world-space GPU particles must shift to X=0 and stay visible, got {bright_after}"
+    );
+}
+
+#[test]
+#[ignore = "requires a GPU render adapter (no display or window needed)"]
+fn gpu_world_space_analytical_plane_and_pinned_emitter_across_vertical_origin_shift() {
+    use bevy::math::DVec3;
+    use engine_protocol::{
+        CollisionPlane, VfxEffectSpec, VfxModuleSpec, VfxSimSpace,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+
+    // Effect 1: World-space particles drop under strong gravity onto an authored world-space
+    // floor plane at Y = 1000.0 (normal = +Y). After a vertical origin shift of +1000.0 on Y,
+    // `shifted_d = d + n · world_offset` must move the plane to local Y = 0.0 so falling
+    // particles stop and remain visible right at local Y = 0.0 instead of falling out of view.
+    let mut plane_spec = VfxEffectSpec::starter_sparks_3d();
+    plane_spec.sim_space = VfxSimSpace::World;
+    plane_spec.emitters[0].spawn_rate = 0.0;
+    plane_spec.emitters[0].burst_count = 0;
+    plane_spec.emitters[0].burst_interval = 0.0;
+    plane_spec.emitters[0].lifetime_min = 10.0;
+    plane_spec.emitters[0].lifetime_max = 10.0;
+    plane_spec.emitters[0].initial_speed_min = 0.0;
+    plane_spec.emitters[0].initial_speed_max = 0.0;
+    plane_spec.emitters[0].initial_size_min = 1.6;
+    plane_spec.emitters[0].initial_size_max = 1.6;
+    plane_spec.emitters[0].modules = vec![
+        VfxModuleSpec::Gravity {
+            acceleration: [0.0, -120.0, 0.0],
+        },
+        VfxModuleSpec::Collision {
+            planes: vec![CollisionPlane {
+                normal: [0.0, 1.0, 0.0],
+                origin: [0.0, 1000.0, 0.0],
+            }],
+            collide_scene: false,
+            restitution: 0.0,
+            friction: 1.0,
+            kill_on_hit: false,
+        },
+    ];
+    std::fs::write(
+        dir.path().join("plane_floor.vfx.ron"),
+        engine_vfx::serialize_vfx_ron(&plane_spec).unwrap(),
+    )
+    .unwrap();
+
+    // Effect 2: Stationary world-space emitter marked pinned in VfxOriginShift.pinned_entities.
+    let mut pinned_spec = VfxEffectSpec::starter_sparks_3d();
+    pinned_spec.sim_space = VfxSimSpace::World;
+    pinned_spec.emitters[0].spawn_rate = 0.0;
+    pinned_spec.emitters[0].burst_count = 0;
+    pinned_spec.emitters[0].burst_interval = 0.0;
+    pinned_spec.emitters[0].lifetime_min = 10.0;
+    pinned_spec.emitters[0].lifetime_max = 10.0;
+    pinned_spec.emitters[0].initial_speed_min = 0.0;
+    pinned_spec.emitters[0].initial_speed_max = 0.0;
+    pinned_spec.emitters[0].initial_size_min = 1.6;
+    pinned_spec.emitters[0].initial_size_max = 1.6;
+    pinned_spec.emitters[0].modules.clear();
+    std::fs::write(
+        dir.path().join("pinned_world.vfx.ron"),
+        engine_vfx::serialize_vfx_ron(&pinned_spec).unwrap(),
+    )
+    .unwrap();
+
+    let mut app = App::new();
+    app.add_plugins(
+        DefaultPlugins
+            .set(AssetPlugin {
+                file_path: dir.path().to_string_lossy().into_owned(),
+                watch_for_changes_override: Some(false),
+                use_asset_processor_override: Some(false),
+                ..default()
+            })
+            .set(WindowPlugin {
+                primary_window: None,
+                exit_condition: ExitCondition::DontExit,
+                ..default()
+            })
+            .set(RenderPlugin {
+                synchronous_pipeline_compilation: true,
+                ..default()
+            })
+            .disable::<bevy::log::LogPlugin>()
+            .disable::<WinitPlugin>()
+            .disable::<PipelinedRenderingPlugin>(),
+    )
+    .insert_resource(ClearColor(Color::BLACK))
+    .insert_resource(VfxOptions::from_settings(
+        VfxSettings {
+            enabled: true,
+            lighting_2d: false,
+            max_particles_per_emitter: 1024,
+            shadow_ray_steps: 32,
+        },
+        true,
+        false,
+        false,
+    ))
+    .add_plugins(EngineVfxPlugin);
+
+    let mut image = Image::new_fill(
+        Extent3d {
+            width: 128,
+            height: 128,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        &[0, 0, 0, 255],
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::default(),
+    );
+    image.texture_descriptor.usage =
+        TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_SRC | TextureUsages::RENDER_ATTACHMENT;
+    let target = app.world_mut().resource_mut::<Assets<Image>>().add(image);
+    let pixels: Arc<Mutex<Option<Vec<u8>>>> = Arc::new(Mutex::new(None));
+    let capture = pixels.clone();
+    app.world_mut()
+        .spawn(Readback::texture(target.clone()))
+        .observe(move |ev: On<ReadbackComplete>| {
+            if let Ok(mut guard) = capture.lock() {
+                *guard = Some(ev.data.clone());
+            }
+        });
+
+    let camera = app
+        .world_mut()
+        .spawn((
+            Camera3d::default(),
+            Camera::default(),
+            RenderTarget::from(target),
+            Transform::from_xyz(0.0, 0.5, 6.0).looking_at(Vec3::new(0.0, 0.5, 0.0), Vec3::Y),
+        ))
+        .id();
+    let floor_emitter = app
+        .world_mut()
+        .spawn((
+            Transform::from_xyz(-1.5, 1.5, 0.0),
+            Visibility::default(),
+            VfxEmitter {
+                effect_path: "plane_floor.vfx.ron".to_owned(),
+                playing: true,
+                looping: true,
+                ..default()
+            },
+        ))
+        .id();
+    let pinned_emitter = app
+        .world_mut()
+        .spawn((
+            Transform::from_xyz(1.5, 0.5, 0.0),
+            Visibility::default(),
+            VfxEmitter {
+                effect_path: "pinned_world.vfx.ron".to_owned(),
+                playing: true,
+                looping: true,
+                ..default()
+            },
+        ))
+        .id();
+    app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+        Duration::from_secs_f64(1.0 / 30.0),
+    ));
+
+    app.finish();
+    app.cleanup();
+
+    // Load assets, register pinned_emitter, then apply vertical origin shift Y = +1000.0
+    // so world Y = 1000.0 is now local Y = 0.0.
+    let _ = pump_frames(&mut app, &pixels, 8);
+    {
+        let mut shift = app.world_mut().resource_mut::<engine_vfx::VfxOriginShift>();
+        shift.set_pinned_entities([pinned_emitter]);
+        shift.record_shift(Vec3::new(0.0, 1000.0, 0.0), DVec3::new(0.0, 1000.0, 0.0));
+    }
+    let _ = pump_frames(&mut app, &pixels, 2);
+
+    // Spawn bursts on BOTH emitters now that world_offset = (0, 1000, 0):
+    // - floor_emitter particles drop under -40 m/s^2 gravity onto the shifted plane at local Y = 0.0
+    // - pinned_emitter spawns at local (+1.5, 0.5, 0.0)
+    app.world_mut()
+        .resource_mut::<engine_vfx::VfxBurstQueue>()
+        .trigger_entity(floor_emitter, Some(16));
+    app.world_mut()
+        .resource_mut::<engine_vfx::VfxBurstQueue>()
+        .trigger_entity(pinned_emitter, Some(16));
+
+    // Simulate enough frames (~0.4s+) for gravity (-40 m/s^2) to drop floor_emitter particles
+    // well below local Y = -3.0 IF the analytical plane were NOT shifted to local Y = 0.0.
+    let _ = pump_frames(&mut app, &pixels, 24);
+
+    // Trigger ANOTHER large horizontal shift (X = +1000) while pinned_emitter stays pinned!
+    // Move camera + floor_emitter by (-1000, 0, 0)? Actually move only pinned test by keeping
+    // camera at (0, 0.5, 6) and shifting origin by (+500, 0, 0): pinned_emitter stays on the
+    // right half of the frame while floor_emitter (non-pinned) shifts off-screen to X = -501.5!
+    let count_half = |buf: &[u8], right_half: bool| {
+        let mut count = 0usize;
+        for y in 0..128usize {
+            let xs = if right_half { 64..128 } else { 0..64 };
+            for x in xs {
+                let idx = (y * 128 + x) * 4;
+                if u16::from(buf[idx]) + u16::from(buf[idx + 1]) + u16::from(buf[idx + 2]) > 40 {
+                    count += 1;
+                }
+            }
+        }
+        count
+    };
+
+    let before_horiz = pump_frames(&mut app, &pixels, 2);
+    let left_before = count_half(&before_horiz, false);
+    let right_before = count_half(&before_horiz, true);
+    assert!(
+        left_before > 20,
+        "falling particles must be caught on the shifted analytical floor plane at local Y=0 (left half), got {left_before}"
+    );
+    assert!(
+        right_before > 20,
+        "pinned world-space emitter must render on the right half before horizontal shift, got {right_before}"
+    );
+
+    // Apply horizontal shift of +500 on X: pinned_emitter must remain visible on the right half,
+    // while floor_emitter's particles shift off-screen to X = -501.5 (left half becomes empty).
+    let _ = camera;
+    {
+        let mut shift = app.world_mut().resource_mut::<engine_vfx::VfxOriginShift>();
+        shift.set_pinned_entities([pinned_emitter]);
+        shift.record_shift(Vec3::new(500.0, 0.0, 0.0), DVec3::new(500.0, 1000.0, 0.0));
+    }
+    let after_horiz = pump_frames(&mut app, &pixels, 3);
+    let left_after = count_half(&after_horiz, false);
+    let right_after = count_half(&after_horiz, true);
+    assert_eq!(
+        left_after, 0,
+        "non-pinned world-space particles must shift off-screen on +500 X shift, got {left_after}"
+    );
+    assert!(
+        right_after > 20,
+        "OriginPinned world-space emitter must stay anchored at local origin across +500 X shift, got {right_after}"
+    );
+}
+
+#[test]
+#[ignore = "requires a GPU render adapter (no display or window needed)"]
+fn gpu_2d_world_space_particles_shift_playing_and_paused_ignoring_z_delta() {
+    use bevy::math::DVec3;
+    use engine_protocol::{VfxEffectSpec, VfxSimSpace, VfxSpace};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut spec = VfxEffectSpec::starter_sparks_2d();
+    spec.space = VfxSpace::Mode2D;
+    spec.sim_space = VfxSimSpace::World;
+    spec.emitters[0].spawn_rate = 0.0;
+    spec.emitters[0].burst_count = 0;
+    spec.emitters[0].burst_interval = 0.0;
+    spec.emitters[0].lifetime_min = 10.0;
+    spec.emitters[0].lifetime_max = 10.0;
+    spec.emitters[0].initial_speed_min = 0.0;
+    spec.emitters[0].initial_speed_max = 0.0;
+    spec.emitters[0].initial_size_min = 24.0;
+    spec.emitters[0].initial_size_max = 24.0;
+    spec.emitters[0].modules.clear();
+    std::fs::write(
+        dir.path().join("stationary_2d.vfx.ron"),
+        engine_vfx::serialize_vfx_ron(&spec).unwrap(),
+    )
+    .unwrap();
+
+    let mut app = App::new();
+    app.add_plugins(
+        DefaultPlugins
+            .set(AssetPlugin {
+                file_path: dir.path().to_string_lossy().into_owned(),
+                watch_for_changes_override: Some(false),
+                use_asset_processor_override: Some(false),
+                ..default()
+            })
+            .set(WindowPlugin {
+                primary_window: None,
+                exit_condition: ExitCondition::DontExit,
+                ..default()
+            })
+            .set(RenderPlugin {
+                synchronous_pipeline_compilation: true,
+                ..default()
+            })
+            .disable::<bevy::log::LogPlugin>()
+            .disable::<WinitPlugin>()
+            .disable::<PipelinedRenderingPlugin>(),
+    )
+    .insert_resource(ClearColor(Color::BLACK))
+    .insert_resource(VfxOptions::from_settings(
+        VfxSettings {
+            enabled: true,
+            lighting_2d: false,
+            max_particles_per_emitter: 1024,
+            shadow_ray_steps: 32,
+        },
+        true,
+        false,
+        false,
+    ))
+    .add_plugins(EngineVfxPlugin);
+
+    let mut image = Image::new_fill(
+        Extent3d {
+            width: 128,
+            height: 128,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        &[0, 0, 0, 255],
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::default(),
+    );
+    image.texture_descriptor.usage =
+        TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_SRC | TextureUsages::RENDER_ATTACHMENT;
+    let target = app.world_mut().resource_mut::<Assets<Image>>().add(image);
+    let pixels: Arc<Mutex<Option<Vec<u8>>>> = Arc::new(Mutex::new(None));
+    let capture = pixels.clone();
+    app.world_mut()
+        .spawn(Readback::texture(target.clone()))
+        .observe(move |ev: On<ReadbackComplete>| {
+            if let Ok(mut guard) = capture.lock() {
+                *guard = Some(ev.data.clone());
+            }
+        });
+
+    let camera = app
+        .world_mut()
+        .spawn((
+            Camera2d,
+            Camera::default(),
+            RenderTarget::from(target),
+            Transform::from_xyz(1000.0, 500.0, 0.0),
+        ))
+        .id();
+    let emitter = app
+        .world_mut()
+        .spawn((
+            Transform::from_xyz(1000.0, 500.0, 0.0),
+            Visibility::default(),
+            VfxEmitter {
+                effect_path: "stationary_2d.vfx.ron".to_owned(),
+                playing: true,
+                looping: true,
+                ..default()
+            },
+        ))
+        .id();
+
+    app.finish();
+    app.cleanup();
+
+    let count_bright = |buf: &[u8]| {
+        buf.chunks_exact(4)
+            .filter(|px| u16::from(px[0]) + u16::from(px[1]) + u16::from(px[2]) > 40)
+            .count()
+    };
+
+    // Spawn 2D world-space burst at (1000, 500, 0).
+    let _ = pump_frames(&mut app, &pixels, 8);
+    app.world_mut()
+        .resource_mut::<engine_vfx::VfxBurstQueue>()
+        .trigger_entity(emitter, Some(16));
+    let before = pump_frames(&mut app, &pixels, 3);
+    let bright_before = count_bright(&before);
+    assert!(
+        bright_before > 40,
+        "2D world-space burst at (1000, 500) must render before shift, got {bright_before}"
+    );
+
+    // Shift 1 (playing): move from (1000, 500) to (200, 100) with a huge Z delta (2000.0) that
+    // would clip particles out of Camera2d's Z range if Z were not masked for 2D emitters.
+    let delta1 = Vec3::new(800.0, 400.0, 2000.0);
+    app.world_mut().get_mut::<Transform>(camera).unwrap().translation -= Vec3::new(800.0, 400.0, 0.0);
+    app.world_mut().get_mut::<Transform>(emitter).unwrap().translation -= Vec3::new(800.0, 400.0, 0.0);
+    app.world_mut()
+        .resource_mut::<engine_vfx::VfxOriginShift>()
+        .record_shift(delta1, DVec3::new(800.0, 400.0, 2000.0));
+
+    let after_playing = pump_frames(&mut app, &pixels, 3);
+    let bright_playing = count_bright(&after_playing);
+    assert!(
+        bright_playing > 40,
+        "2D world-space GPU particles must shift XY cleanly while ignoring Z delta when playing, got {bright_playing}"
+    );
+
+    // Shift 2 (paused: simulate = false => dt == 0.0 path in particle_compute.wgsl!):
+    // move remaining (200, 100) to (0, 0) with another Z delta (2000.0).
+    app.world_mut().resource_mut::<VfxOptions>().simulate = false;
+    let delta2 = Vec3::new(200.0, 100.0, 2000.0);
+    app.world_mut().get_mut::<Transform>(camera).unwrap().translation -= Vec3::new(200.0, 100.0, 0.0);
+    app.world_mut().get_mut::<Transform>(emitter).unwrap().translation -= Vec3::new(200.0, 100.0, 0.0);
+    app.world_mut()
+        .resource_mut::<engine_vfx::VfxOriginShift>()
+        .record_shift(delta2, DVec3::new(1000.0, 500.0, 4000.0));
+
+    let after_paused = pump_frames(&mut app, &pixels, 3);
+    let bright_paused = count_bright(&after_paused);
+    assert!(
+        bright_paused > 40,
+        "2D world-space GPU particles must shift cleanly even when paused (dt=0) while ignoring Z delta, got {bright_paused}"
+    );
+}

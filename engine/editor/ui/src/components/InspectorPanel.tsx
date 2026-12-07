@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
+import { focusEditorWindow } from "../lib/tauriBridge";
 import {
   ChevronDown,
   ChevronRight,
@@ -41,9 +42,20 @@ import { readAssetUuidValue, SchemaField, type SceneEntityOption } from "./Schem
 import { SpriteAnimationEditor } from "./SpriteAnimationEditor";
 import { ModelAnimationEditor } from "./ModelAnimationEditor";
 import { BehaviorDebugger } from "./BehaviorDebugger";
+import { FloatingOriginDebugger } from "./FloatingOriginDebugger";
+import { FLOATING_ORIGIN_TYPE } from "../lib/floatingOrigin";
 import { MODEL_ANIMATION, defaultModelGraph, type ModelAnimation } from "../lib/modelAnimation";
 
+export interface InspectorPanelHandle {
+  moveFieldFocus: (delta: 1 | -1) => void;
+  selectFirstField: () => void;
+  selectLastField: () => void;
+  activateFocusedField: () => void;
+  openAddComponent: () => void;
+}
+
 interface InspectorPanelProps {
+  ref?: Ref<InspectorPanelHandle>;
   selectedNode: SceneTreeNode | null;
   prefabRootNode: SceneTreeNode | null;
   selectedCount: number;
@@ -63,12 +75,16 @@ interface InspectorPanelProps {
   onEditAudioGraph?: (graphPath: string) => void;
   onEditVfx?: (vfxPath: string) => void;
   onCollapse: () => void;
+  vimPanelFocused?: boolean;
+  onFocusPanel?: () => void;
+  onMenuOpenChange?: (open: boolean) => void;
 }
 
 const PREFAB_INSTANCE_PATH = "engine_scene::prefab::PrefabInstance";
 const PREFAB_MEMBER_PATH = "engine_scene::prefab::PrefabMember";
 
 export function InspectorPanel({
+  ref,
   selectedNode,
   prefabRootNode,
   selectedCount,
@@ -88,6 +104,9 @@ export function InspectorPanel({
   onEditAudioGraph,
   onEditVfx,
   onCollapse,
+  vimPanelFocused = false,
+  onFocusPanel,
+  onMenuOpenChange,
 }: InspectorPanelProps) {
   const pieActive = pieState !== "editing";
   const materialDomains: MaterialDomain[] = [];
@@ -117,12 +136,52 @@ export function InspectorPanel({
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [addMenuOpen, setAddMenuOpen] = useState(false);
   const [addSearch, setAddSearch] = useState("");
+  const [addActiveIdx, setAddActiveIdx] = useState(0);
 
   const fetchTokenRef = useRef(0);
   const inspectorToken = fetchTokenRef.current;
   const inspectorBodyRef = useRef<HTMLDivElement | null>(null);
   const addMenuAnchorRef = useRef<HTMLDivElement | null>(null);
   const addMenuListRef = useRef<HTMLDivElement | null>(null);
+  const vimFieldIndexRef = useRef(-1);
+  const vimHighlightedElRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    onMenuOpenChange?.(addMenuOpen);
+    if (addMenuOpen) {
+      setAddActiveIdx(0);
+    }
+  }, [addMenuOpen, onMenuOpenChange]);
+
+  useEffect(() => {
+    setAddActiveIdx(0);
+  }, [addSearch]);
+
+  useEffect(() => {
+    if (!addMenuOpen) return;
+    const activeBtn = addMenuListRef.current?.querySelector<HTMLElement>(
+      ".preset-btn.active",
+    );
+    activeBtn?.scrollIntoView({ block: "nearest" });
+  }, [addMenuOpen, addActiveIdx]);
+
+  const clearVimFieldHighlight = useCallback(() => {
+    if (vimHighlightedElRef.current) {
+      vimHighlightedElRef.current.removeAttribute("data-vim-field-active");
+      vimHighlightedElRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!vimPanelFocused) {
+      clearVimFieldHighlight();
+    }
+  }, [vimPanelFocused, clearVimFieldHighlight]);
+
+  useEffect(() => {
+    clearVimFieldHighlight();
+    vimFieldIndexRef.current = -1;
+  }, [selectedNode?.guid, clearVimFieldHighlight]);
   const pendingTimersRef = useRef<
     Map<
       string,
@@ -555,8 +614,111 @@ export function InspectorPanel({
     });
   }
 
+  const queryInspectorControls = useCallback((): HTMLElement[] => {
+    const body = inspectorBodyRef.current;
+    if (!body) return [];
+    return Array.from(
+      body.querySelectorAll<HTMLElement>(
+        "input:not(:disabled), select:not(:disabled), textarea:not(:disabled), button:not(:disabled)",
+      ),
+    ).filter(
+      (el) => el.offsetParent !== null && !el.closest(".add-component-popover"),
+    );
+  }, []);
+
+  const highlightInspectorControl = useCallback(
+    (idx: number) => {
+      const controls = queryInspectorControls();
+      if (controls.length === 0) {
+        clearVimFieldHighlight();
+        vimFieldIndexRef.current = -1;
+        return;
+      }
+      const clamped = Math.max(0, Math.min(controls.length - 1, idx));
+      const target = controls[clamped];
+      if (vimHighlightedElRef.current && vimHighlightedElRef.current !== target) {
+        vimHighlightedElRef.current.removeAttribute("data-vim-field-active");
+      }
+      target.setAttribute("data-vim-field-active", "true");
+      vimHighlightedElRef.current = target;
+      vimFieldIndexRef.current = clamped;
+      target.scrollIntoView({ block: "nearest" });
+    },
+    [queryInspectorControls, clearVimFieldHighlight],
+  );
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      moveFieldFocus(delta) {
+        const controls = queryInspectorControls();
+        if (controls.length === 0) return;
+        const current = vimFieldIndexRef.current;
+        const nextIdx =
+          current < 0 || current >= controls.length
+            ? delta > 0
+              ? 0
+              : controls.length - 1
+            : (current + delta + controls.length) % controls.length;
+        highlightInspectorControl(nextIdx);
+      },
+      selectFirstField() {
+        highlightInspectorControl(0);
+      },
+      selectLastField() {
+        const controls = queryInspectorControls();
+        if (controls.length > 0) {
+          highlightInspectorControl(controls.length - 1);
+        }
+      },
+      activateFocusedField() {
+        const controls = queryInspectorControls();
+        if (controls.length === 0) return;
+        const idx =
+          vimFieldIndexRef.current >= 0 && vimFieldIndexRef.current < controls.length
+            ? vimFieldIndexRef.current
+            : 0;
+        highlightInspectorControl(idx);
+        const target = controls[idx];
+        focusEditorWindow();
+        if (
+          target instanceof HTMLButtonElement ||
+          (target instanceof HTMLInputElement &&
+            (target.type === "checkbox" || target.type === "radio"))
+        ) {
+          target.click();
+          return;
+        }
+        target.focus({ preventScroll: false });
+        if (
+          target instanceof HTMLInputElement &&
+          target.type !== "color" &&
+          target.type !== "range" &&
+          target.type !== "file"
+        ) {
+          target.select();
+        }
+      },
+      openAddComponent() {
+        if (!selectedNode || !registrySchema || !brpClient) return;
+        focusEditorWindow();
+        setAddMenuOpen(true);
+      },
+    }),
+    [
+      queryInspectorControls,
+      highlightInspectorControl,
+      selectedNode,
+      registrySchema,
+      brpClient,
+    ],
+  );
+
   return (
-    <div className="panel">
+    <div
+      className={`panel ${vimPanelFocused ? "vim-panel-focused" : ""}`}
+      onPointerDown={() => onFocusPanel?.()}
+    >
       <div className="panel-header">
         <span>Inspector</span>
         <div className="panel-actions">
@@ -608,6 +770,9 @@ export function InspectorPanel({
         <div ref={inspectorBodyRef} className="panel-body inspector-body">
           {pieActive && brpClient && selectedNode.components.includes("engine_navigation::behavior::BehaviorTree") && (
             <BehaviorDebugger key={selectedNode.entity_bits} client={brpClient} entity={selectedNode.entity_bits} />
+          )}
+          {pieActive && brpClient && selectedNode.components.includes(FLOATING_ORIGIN_TYPE) && (
+            <FloatingOriginDebugger key={`origin-${selectedNode.entity_bits}`} client={brpClient} entity={selectedNode.entity_bits} />
           )}
           <div className="inspector-entity-card">
             <div className="inspector-entity-top">
@@ -712,7 +877,44 @@ export function InspectorPanel({
                     type="text"
                     className="text-input"
                     value={addSearch}
+                    onPointerDown={() => focusEditorWindow()}
+                    onFocus={() => focusEditorWindow()}
                     onChange={(e) => setAddSearch(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setAddMenuOpen(false);
+                        setAddSearch("");
+                        return;
+                      }
+                      if (e.key === "ArrowDown" || (e.ctrlKey && e.code === "KeyN")) {
+                        e.preventDefault();
+                        if (addableComponents.length > 0) {
+                          setAddActiveIdx((i) => (i + 1) % addableComponents.length);
+                        }
+                        return;
+                      }
+                      if (e.key === "ArrowUp" || (e.ctrlKey && e.code === "KeyP")) {
+                        e.preventDefault();
+                        if (addableComponents.length > 0) {
+                          setAddActiveIdx(
+                            (i) => (i - 1 + addableComponents.length) % addableComponents.length,
+                          );
+                        }
+                        return;
+                      }
+                      if (e.key === "Enter" && addableComponents.length > 0) {
+                        e.preventDefault();
+                        const chosen =
+                          addableComponents[
+                            Math.max(0, Math.min(addActiveIdx, addableComponents.length - 1))
+                          ];
+                        if (chosen) {
+                          void handleAddComponent(chosen.typePath);
+                        }
+                      }
+                    }}
                     placeholder="Search component type..."
                     autoFocus
                   />
@@ -720,12 +922,15 @@ export function InspectorPanel({
                     {addableComponents.length === 0 ? (
                       <div className="muted">No matching components</div>
                     ) : (
-                      addableComponents.map((item) => (
+                      addableComponents.map((item, idx) => (
                         <button
                           key={item.typePath}
                           type="button"
-                          className="ghost-btn preset-btn"
+                          className={`ghost-btn preset-btn ${
+                            idx === addActiveIdx ? "active" : ""
+                          }`}
                           title={item.typePath}
+                          onMouseEnter={() => setAddActiveIdx(idx)}
                           onClick={() => void handleAddComponent(item.typePath)}
                         >
                           <span>{item.shortPath}</span>

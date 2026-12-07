@@ -54,7 +54,7 @@ use crate::{
     curves::{CURVE_LUT_SAMPLES, CURVE_LUT_VEC4S},
     lighting_2d::Lighting2dPassSet,
     sim_cpu::{CompiledEmitterModules, ParticleCollider},
-    ResolvedVfxEffect, VfxBurstQueue, VfxOptions, VfxRuntimeStats,
+    ResolvedVfxEffect, VfxBurstQueue, VfxOptions, VfxOriginShift, VfxRuntimeStats,
 };
 
 const PARTICLE_COMPUTE_SHADER_UUID: Uuid = Uuid::from_u128(0x9b6e_34a1_57f4_4b90_8f11_1a8b_0100_0001);
@@ -147,6 +147,7 @@ struct GpuEmitterParams {
     gravity_scroll: Vec4,
     vortex_params: Vec4,
     vortex_pull_coll: Vec4,
+    origin_shift: Vec4,
     collider_meta: UVec4,
     size_curve: [Vec4; CURVE_LUT_VEC4S],
     vel_curve: [Vec4; CURVE_LUT_VEC4S],
@@ -168,6 +169,7 @@ impl Default for GpuEmitterParams {
             gravity_scroll: Vec4::ZERO,
             vortex_params: Vec4::new(0.0, 1.0, 0.0, 0.0),
             vortex_pull_coll: Vec4::ZERO,
+            origin_shift: Vec4::ZERO,
             collider_meta: UVec4::ZERO,
             size_curve: [Vec4::ONE; CURVE_LUT_VEC4S],
             vel_curve: [Vec4::ONE; CURVE_LUT_VEC4S],
@@ -503,6 +505,7 @@ fn extract_vfx_particles(
     time: Extract<Option<Res<Time>>>,
     stats: Extract<Option<Res<VfxRuntimeStats>>>,
     bursts: Extract<Option<Res<VfxBurstQueue>>>,
+    origin_shift: Extract<Option<Res<VfxOriginShift>>>,
     emitters: Extract<ExtractVfxEmitterQuery>,
     colliders_3d: Extract<Query<(&Collider3D, &GlobalTransform, Option<&InheritedVisibility>)>>,
     colliders_2d: Extract<Query<(&Collider2D, &GlobalTransform, Option<&InheritedVisibility>)>>,
@@ -525,6 +528,9 @@ fn extract_vfx_particles(
         .map_or(1.0 / 60.0, |t| t.delta_secs().clamp(0.0, 0.05));
     let elapsed = time.as_deref().map_or(0.0, Time::elapsed_secs);
     let frame_index = stats.as_deref().map_or(0, |s| s.extract_tick);
+    let shift_state = origin_shift.as_deref();
+    let shift_pending = shift_state.map_or(Vec3::ZERO, |s| s.pending_delta);
+    let shift_world_offset = shift_state.map_or(bevy_math::DVec3::ZERO, |s| s.world_offset);
 
     // Collect live scene physics colliders once per frame (with entity rotation and scale).
     let mut scene_colliders_3d = Vec::new();
@@ -647,6 +653,7 @@ fn extract_vfx_particles(
         let world_matrix = global_tf.to_matrix();
         let emitter_pos = global_tf.translation();
         let is_local = spec.sim_space == VfxSimSpace::Local;
+        let is_pinned = shift_state.is_some_and(|s| s.pinned_entities.contains(&entity));
         let is_2d = spec.space == VfxSpace::Mode2D;
         let local_from_world = if is_local && world_matrix.determinant().abs() > 1e-8 {
             let inv = world_matrix.inverse();
@@ -738,8 +745,13 @@ fn extract_vfx_particles(
                         break;
                     }
                     if let ParticleCollider::Plane { normal, d } = plane {
+                        let shifted_d = if is_local || is_pinned {
+                            d
+                        } else {
+                            (f64::from(d) + normal.as_dvec3().dot(shift_world_offset)) as f32
+                        };
                         colliders.push(GpuCollider {
-                            a: Vec4::new(normal.x, normal.y, normal.z, d),
+                            a: Vec4::new(normal.x, normal.y, normal.z, shifted_d),
                             b: Vec4::ZERO,
                             rot: Vec4::new(0.0, 0.0, 0.0, 1.0),
                         });
@@ -828,6 +840,13 @@ fn extract_vfx_particles(
                     compiled.friction,
                     0.0,
                 ),
+                origin_shift: if is_local || is_pinned {
+                    Vec4::ZERO
+                } else if is_2d {
+                    Vec4::new(shift_pending.x, shift_pending.y, 0.0, 0.0)
+                } else {
+                    shift_pending.extend(0.0)
+                },
                 collider_meta: UVec4::new(num_colliders, 0, 0, 0),
                 size_curve: compiled.size_curve,
                 vel_curve: compiled.velocity_curve,
@@ -878,6 +897,9 @@ fn consume_vfx_transient_flags(mut main_world: ResMut<MainWorld>) {
     if let Some(mut bursts) = main_world.get_resource_mut::<VfxBurstQueue>() {
         bursts.per_entity.clear();
         bursts.global_burst = None;
+    }
+    if let Some(mut shift) = main_world.get_resource_mut::<VfxOriginShift>() {
+        shift.pending_delta = Vec3::ZERO;
     }
     let mut query = main_world.query::<&mut ResolvedVfxEffect>();
     for mut resolved in query.iter_mut(&mut main_world) {
@@ -967,6 +989,7 @@ fn prepare_vfx_buffers(
         let mut params = job.params.clone();
         if should_clear {
             params.counts.w &= !FLAG_RESET_ALL;
+            params.origin_shift = Vec4::ZERO;
         }
         entry.params_buffer.set(params.clone());
         entry.params_buffer.write_buffer(&render_device, &render_queue);
@@ -980,6 +1003,7 @@ fn prepare_vfx_buffers(
             let step_dt = (job.prewarm_secs / steps as f32).clamp(1.0 / 240.0, 0.2);
             let mut prewarm_params = params;
             prewarm_params.emitter_pos_dt.w = step_dt;
+            prewarm_params.origin_shift = Vec4::ZERO;
             prewarm_params.counts.w &= !FLAG_RESET_ALL;
             prewarm_params.counts.y = if job.prewarm_burst_first {
                 0

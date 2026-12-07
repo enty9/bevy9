@@ -836,14 +836,22 @@ pub(crate) fn sync_pie_cameras_world(world: &mut World) {
         return;
     }
 
-    // While actively playing, keep the editor camera frozen at its pre-PIE pose so gameplay
-    // WASD/mouse input never drifts the editor camera (or jittery fallback view).
+    // While actively playing, keep the editor camera frozen at its pre-PIE world pose
+    // (offset by any active Floating Origin shift) so gameplay WASD/mouse input never
+    // drifts the editor camera and the fallback view tracks shifted world coordinates.
     if pie_playing
-        && let Some(saved_cam) = world
+        && let Some(mut saved_cam) = world
             .get_resource::<PieSessionState>()
             .and_then(PieSessionState::saved_editor_camera)
             .cloned()
     {
+        if let Some(origin) = world.get_resource::<engine_world::WorldOrigin>()
+            && origin.offset != bevy_math::DVec3::ZERO
+        {
+            saved_cam.focus = origin.to_local(saved_cam.focus.as_dvec3());
+            let shifted_2d = origin.to_local(saved_cam.center_2d.extend(0.0).as_dvec3());
+            saved_cam.center_2d = shifted_2d.truncate();
+        }
         let desired_3d = saved_cam.compute_3d_transform();
         let desired_2d = saved_cam.compute_2d_transform();
         let zoom_2d = saved_cam.zoom_2d;

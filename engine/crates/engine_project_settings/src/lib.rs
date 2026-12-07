@@ -17,6 +17,16 @@ pub struct RuntimeDefaults {
     pub vfx: VfxSettings,
     /// Optional navigation surface loading and queries.
     pub navigation: NavigationSettings,
+    /// Optional spatial streaming of additive `.level.ron` files.
+    pub world_partition: WorldPartitionSettings,
+}
+
+/// Existing projects only run streaming systems if explicitly enabled.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WorldPartitionSettings {
+    /// Stream cells around authored `StreamingSource` entities during gameplay.
+    pub enabled: bool,
 }
 
 /// Navigation is opt-in so existing games do not install navigation systems.

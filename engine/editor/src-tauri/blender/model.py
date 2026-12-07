@@ -155,7 +155,7 @@ def start(work):
             if state['error'] != str(exc):
                 state['error'] = str(exc)
             write_status()
-        return 0.1
+        return 0.025
 
     bpy.app.timers.register(tick, persistent=True)
 

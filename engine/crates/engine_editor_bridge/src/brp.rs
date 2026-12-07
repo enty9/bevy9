@@ -89,6 +89,7 @@ pub fn build_remote_plugin() -> RemotePlugin {
         .with_method_main(METHOD_PREFAB_REVERT, handle_prefab_revert)
         .with_method_main(METHOD_PREFAB_LIST, handle_prefab_list)
         .with_method_main(METHOD_VIEWPORT_SET_MODE, handle_viewport_set_mode)
+        .with_method_main("engine.camera.focus", handle_camera_focus)
         .with_method_main("engine.profiler.sample", handle_profiler_sample)
         .with_method_main("engine.render.settings", handle_render_settings)
         .with_method_main(METHOD_ASSET_LIST, handle_asset_list)
@@ -1276,6 +1277,7 @@ fn handle_asset_spawn_in_viewport(In(params): In<Option<Value>>, world: &mut Wor
         AssetKind::Scene
         | AssetKind::NavMesh
         | AssetKind::BehaviorTree
+        | AssetKind::WorldPartition
         | AssetKind::Script
         | AssetKind::Material
         | AssetKind::Audio
@@ -1335,4 +1337,79 @@ fn handle_asset_rescan(In(params): In<Option<Value>>, world: &mut World) -> BrpR
     };
     queue_missing_asset_thumbnails(world);
     serialize_result(snapshot)
+}
+
+fn handle_camera_focus(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
+    use bevy_ecs::query::{With, Without};
+    use engine_render::camera::{EditorCamera2d, EditorCamera3d, EditorCameraState};
+
+    #[derive(Default, serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct FocusRequest {
+        guid: Option<EntityGuid>,
+        position: Option<[f32; 3]>,
+        distance: Option<f32>,
+    }
+
+    #[derive(Serialize)]
+    struct FocusReply {
+        focus: [f32; 3],
+        distance: f32,
+    }
+
+    let request: FocusRequest = match params {
+        Some(Value::Null) | None => FocusRequest::default(),
+        Some(other) => parse(other)?,
+    };
+
+    let target_pos = if let Some(pos) = request.position {
+        Vec3::from_array(pos)
+    } else if let Some(guid) = request.guid {
+        let entity = lookup_entity_by_guid(world, guid)?;
+        world
+            .get::<GlobalTransform>(entity)
+            .map(GlobalTransform::translation)
+            .or_else(|| world.get::<Transform>(entity).map(|t| t.translation))
+            .unwrap_or(Vec3::ZERO)
+    } else if let Some(first_guid) = world
+        .get_resource::<EditorSelection>()
+        .and_then(|sel| sel.guids().first().copied())
+    {
+        let entity = lookup_entity_by_guid(world, first_guid)?;
+        world
+            .get::<GlobalTransform>(entity)
+            .map(GlobalTransform::translation)
+            .or_else(|| world.get::<Transform>(entity).map(|t| t.translation))
+            .unwrap_or(Vec3::ZERO)
+    } else {
+        Vec3::new(0.0, 0.5, 0.0)
+    };
+
+    let (desired_3d, desired_2d, focus_arr, distance) = {
+        let Some(mut cam_state) = world.get_resource_mut::<EditorCameraState>() else {
+            return Err(BrpError::resource_not_present("EditorCameraState"));
+        };
+        let dist = request.distance.or_else(|| Some(cam_state.distance.clamp(2.5, 16.0)));
+        cam_state.focus_on_point(target_pos, dist);
+        (
+            cam_state.compute_3d_transform(),
+            cam_state.compute_2d_transform(),
+            cam_state.focus.to_array(),
+            cam_state.distance,
+        )
+    };
+
+    let mut cam3d = world.query_filtered::<&mut Transform, (With<EditorCamera3d>, Without<EditorCamera2d>)>();
+    for mut tfm in cam3d.iter_mut(world) {
+        *tfm = desired_3d;
+    }
+    let mut cam2d = world.query_filtered::<&mut Transform, (With<EditorCamera2d>, Without<EditorCamera3d>)>();
+    for mut tfm in cam2d.iter_mut(world) {
+        *tfm = desired_2d;
+    }
+
+    serialize_result(FocusReply {
+        focus: focus_arr,
+        distance,
+    })
 }

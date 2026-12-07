@@ -64,7 +64,7 @@ def attach(parent):
                 clear_wm_state(window)
             xdo('windowmove', window, rect['x'], rect['y'], 'windowsize', window,
                 rect['width'], rect['height'], 'windowmap', window, 'windowraise', window)
-            if not visible:
+            if not visible and rect.get('focus', True):
                 subprocess.run(
                     ['xdotool', 'windowfocus', window],
                     check=False,
@@ -73,6 +73,12 @@ def attach(parent):
                 )
         elif visible:
             xdo('windowunmap', window)
+            subprocess.run(
+                ['xdotool', 'windowfocus', str(parent)],
+                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
         visible = bool(rect)
 
     return place
@@ -96,6 +102,8 @@ def attach_windows(parent):
     user.SetWindowLongW.argtypes = [w.HWND, c.c_int, w.LONG]
     user.SetWindowPos.argtypes = [w.HWND, w.HWND, c.c_int, c.c_int, c.c_int, c.c_int, w.UINT]
     user.ShowWindow.argtypes = [w.HWND, c.c_int]
+    user.SetFocus.argtypes = [w.HWND]
+    user.SetFocus.restype = w.HWND
 
     windows = []
 
@@ -126,11 +134,16 @@ def attach_windows(parent):
     if (user.GetParent(hwnd) or 0) != parent:
         raise RuntimeError('Windows refused to embed the Blender window')
 
+    visible = False
+
     def place(rect):
+        nonlocal visible
         if rect:
             if not user.SetWindowPos(hwnd, 0, rect['x'], rect['y'], rect['width'], rect['height'], 0x60):
                 raise RuntimeError('Could not position the Blender window')
-        else:
+        elif visible:
             user.ShowWindow(hwnd, 0)
+            user.SetFocus(parent_hwnd)
+        visible = bool(rect)
 
     return place

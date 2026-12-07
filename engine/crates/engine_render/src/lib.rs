@@ -13,6 +13,7 @@ pub mod prelude {
     pub use crate::{
         camera::{EditorCamera2d, EditorCamera3d, EditorCameraState},
         gizmo::{GizmoHandle, GizmoTargetSnapshot, GizmoTransformCommit, TransformGizmoState},
+        grid::EditorGridGizmoGroup,
         picking::{
             EditorOverlayGizmoGroup, EditorPointerState, ViewportFrameInput,
             ViewportInputCaptureSet, OFFSCREEN_POINTER_ID,
@@ -33,6 +34,7 @@ use bevy_ecs::{
 };
 use bevy_gizmos::{
     config::{GizmoConfig, GizmoConfigStore, GizmoLineConfig},
+    gizmos::GizmoStorage,
     AppGizmoBuilder,
 };
 use bevy_picking::{
@@ -73,7 +75,17 @@ impl Plugin for EngineRenderPlugin {
                 GizmoConfig {
                     depth_bias: -1.0,
                     line: GizmoLineConfig {
-                        width: 2.5,
+                        width: 2.0,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            );
+            app.insert_gizmo_config(
+                EditorGridGizmoGroup,
+                GizmoConfig {
+                    line: GizmoLineConfig {
+                        width: 1.25,
                         ..Default::default()
                     },
                     ..Default::default()
@@ -125,7 +137,8 @@ impl Plugin for EngineRenderPlugin {
             .add_systems(
                 Update,
                 grid::draw_editor_grid
-                    .run_if(resource_exists::<GizmoConfigStore>)
+                    .after(EditorCameraSystems)
+                    .run_if(resource_exists::<GizmoStorage<EditorGridGizmoGroup, ()>>)
                     .in_set(EngineSet::EditorSync),
             );
     }

@@ -29,6 +29,8 @@ pub enum AssetKind {
     NavMesh,
     /// Gameplay behavior tree (`.btree.ron`).
     BehaviorTree,
+    /// Spatial index of additive levels (`.partition.ron`).
+    WorldPartition,
     /// Unrecognized or generic project file.
     #[default]
     Unknown,
@@ -163,6 +165,7 @@ impl AssetImportSettings {
             | AssetKind::Vfx
             | AssetKind::NavMesh
             | AssetKind::BehaviorTree
+            | AssetKind::WorldPartition
             | AssetKind::Unknown => Self::Generic,
         }
     }

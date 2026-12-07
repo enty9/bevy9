@@ -180,6 +180,7 @@ pub fn run() {
             models::open_model,
             models::model_layout,
             models::hide_model_tabs,
+            models::focus_editor_window,
             models::model_status,
             models::save_model,
             models::close_model,

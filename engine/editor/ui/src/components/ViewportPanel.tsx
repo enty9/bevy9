@@ -55,6 +55,10 @@ interface ViewportPanelProps {
   focusRequestToken?: number;
   physicsDebug?: boolean;
   assets?: AssetRecord[];
+  vimFlyMode?: boolean;
+  vimPanelFocused?: boolean;
+  onFocusPanel?: () => void;
+  onRightButtonChange?: (down: boolean) => void;
   subscribeFrames: FrameSubscriber;
   onViewportInput: (event: ViewportInputEvent) => void;
   onToggleViewportMode: () => void;
@@ -107,6 +111,10 @@ export function ViewportPanel({
   focusRequestToken = 0,
   physicsDebug = false,
   assets,
+  vimFlyMode = false,
+  vimPanelFocused = false,
+  onFocusPanel,
+  onRightButtonChange,
   subscribeFrames,
   onViewportInput,
   onToggleViewportMode,
@@ -121,6 +129,10 @@ export function ViewportPanel({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const snapMenuRef = useRef<HTMLDivElement | null>(null);
   const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
+  const pendingMoveRef = useRef<{ x: number; y: number; dx: number; dy: number } | null>(null);
+  const moveRafRef = useRef<number | null>(null);
+  const pressedKeysRef = useRef<Set<string>>(new Set());
+  const rmbDownRef = useRef(false);
   const latestFrameRef = useRef<DecodedViewportFrame | null>(null);
   const dirtyFrameRef = useRef(false);
   const receivedOnceRef = useRef(false);
@@ -128,6 +140,92 @@ export function ViewportPanel({
 
   const onViewportInputRef = useRef(onViewportInput);
   onViewportInputRef.current = onViewportInput;
+  const onRightButtonChangeRef = useRef(onRightButtonChange);
+  onRightButtonChangeRef.current = onRightButtonChange;
+
+  function flushPendingPointerMove() {
+    if (moveRafRef.current !== null) {
+      window.cancelAnimationFrame(moveRafRef.current);
+      moveRafRef.current = null;
+    }
+    const pending = pendingMoveRef.current;
+    if (!pending) {
+      return;
+    }
+    pendingMoveRef.current = null;
+    if (pending.dx !== 0 || pending.dy !== 0) {
+      onViewportInputRef.current({
+        kind: "pointer_move",
+        x: pending.x,
+        y: pending.y,
+        delta_x: pending.dx,
+        delta_y: pending.dy,
+      });
+    }
+  }
+
+  // Ensure held canvas keys and RMB never stick if released outside the canvas or on window blur.
+  useEffect(() => {
+    const onWindowKeyUp = (event: KeyboardEvent) => {
+      if (!pressedKeysRef.current.has(event.code)) {
+        return;
+      }
+      pressedKeysRef.current.delete(event.code);
+      onViewportInputRef.current({
+        kind: "key",
+        code: event.code,
+        pressed: false,
+        modifiers: extractModifiers(event),
+      });
+    };
+    const onWindowPointerUp = (event: PointerEvent) => {
+      if (!rmbDownRef.current || event.button !== 2 || event.target === canvasRef.current) {
+        return;
+      }
+      rmbDownRef.current = false;
+      onRightButtonChangeRef.current?.(false);
+      onViewportInputRef.current({
+        kind: "pointer_button",
+        button: "right",
+        pressed: false,
+        x: lastPointerRef.current?.x ?? 0,
+        y: lastPointerRef.current?.y ?? 0,
+        modifiers: extractModifiers(event),
+      });
+    };
+    const onWindowBlur = () => {
+      if (moveRafRef.current !== null) {
+        window.cancelAnimationFrame(moveRafRef.current);
+        moveRafRef.current = null;
+      }
+      pendingMoveRef.current = null;
+      lastPointerRef.current = null;
+      const wasRmbDown = rmbDownRef.current;
+      if (wasRmbDown) {
+        rmbDownRef.current = false;
+        onRightButtonChangeRef.current?.(false);
+      }
+      const hadKeys = pressedKeysRef.current.size > 0;
+      if (hadKeys) {
+        pressedKeysRef.current.clear();
+      }
+      if (wasRmbDown || hadKeys) {
+        onViewportInputRef.current({ kind: "focus_changed", focused: false });
+      }
+    };
+    window.addEventListener("keyup", onWindowKeyUp);
+    window.addEventListener("pointerup", onWindowPointerUp);
+    window.addEventListener("blur", onWindowBlur);
+    return () => {
+      window.removeEventListener("keyup", onWindowKeyUp);
+      window.removeEventListener("pointerup", onWindowPointerUp);
+      window.removeEventListener("blur", onWindowBlur);
+      if (moveRafRef.current !== null) {
+        window.cancelAnimationFrame(moveRafRef.current);
+        moveRafRef.current = null;
+      }
+    };
+  }, []);
 
   const [hasFrame, setHasFrame] = useState(false);
   const [snapPopoverOpen, setSnapPopoverOpen] = useState(false);
@@ -365,6 +463,7 @@ export function ViewportPanel({
 
   function handlePointerDown(event: ReactPointerEvent<HTMLCanvasElement>) {
     event.preventDefault();
+    onFocusPanel?.();
     event.currentTarget.focus({ preventScroll: true });
     try {
       event.currentTarget.setPointerCapture(event.pointerId);
@@ -372,12 +471,17 @@ export function ViewportPanel({
       // Ignore synthetic pointer events without active OS pointer capture.
     }
 
+    flushPendingPointerMove();
     const pos = getCanvasCoords(event);
     lastPointerRef.current = pos;
 
     const button = mapPointerButton(event.button);
     if (!button) {
       return;
+    }
+    if (button === "right") {
+      rmbDownRef.current = true;
+      onRightButtonChange?.(true);
     }
     onViewportInput({
       kind: "pointer_button",
@@ -400,13 +504,22 @@ export function ViewportPanel({
       return;
     }
 
-    onViewportInput({
-      kind: "pointer_move",
-      x: pos.x,
-      y: pos.y,
-      delta_x: deltaX,
-      delta_y: deltaY,
-    });
+    // Coalesce high-frequency mouse moves per animation frame to avoid flooding IPC.
+    const existing = pendingMoveRef.current;
+    if (existing) {
+      existing.x = pos.x;
+      existing.y = pos.y;
+      existing.dx += deltaX;
+      existing.dy += deltaY;
+    } else {
+      pendingMoveRef.current = { x: pos.x, y: pos.y, dx: deltaX, dy: deltaY };
+    }
+    if (moveRafRef.current === null) {
+      moveRafRef.current = window.requestAnimationFrame(() => {
+        moveRafRef.current = null;
+        flushPendingPointerMove();
+      });
+    }
   }
 
   function handlePointerUp(event: ReactPointerEvent<HTMLCanvasElement>) {
@@ -418,12 +531,17 @@ export function ViewportPanel({
       // Ignore release errors.
     }
 
+    flushPendingPointerMove();
     const pos = getCanvasCoords(event);
     lastPointerRef.current = pos;
 
     const button = mapPointerButton(event.button);
     if (!button) {
       return;
+    }
+    if (button === "right" && rmbDownRef.current) {
+      rmbDownRef.current = false;
+      onRightButtonChange?.(false);
     }
     onViewportInput({
       kind: "pointer_button",
@@ -448,15 +566,41 @@ export function ViewportPanel({
     ) {
       return;
     }
-    if (
-      event.code === "Space" ||
-      event.code.startsWith("Arrow")
+    // In keyboard-only Vim FLY mode (without PIE), App's global Vim nav handler drives smooth Nav* keys.
+    if (vimFlyMode && !pieActive) {
+      return;
+    }
+
+    // When editing and RMB is NOT held, only forward gizmo/modifier keys to Bevy so Vim shortcuts work cleanly.
+    const isNavOrModifier =
+      event.code === "KeyW" ||
+      event.code === "KeyA" ||
+      event.code === "KeyS" ||
+      event.code === "KeyD" ||
+      event.code === "KeyQ" ||
+      event.code === "KeyE" ||
+      event.code === "KeyR" ||
+      event.code === "ShiftLeft" ||
+      event.code === "ShiftRight" ||
+      event.code === "AltLeft" ||
+      event.code === "AltRight";
+    if (!pieActive && !rmbDownRef.current && !isNavOrModifier) {
+      return;
+    }
+
+    if (rmbDownRef.current && !pieActive) {
+      event.preventDefault();
+      event.stopPropagation();
+    } else if (
+      pieActive &&
+      (event.code === "Space" || event.code.startsWith("Arrow"))
     ) {
       event.preventDefault();
     }
     if (event.repeat) {
       return;
     }
+    pressedKeysRef.current.add(event.code);
     onViewportInput({
       kind: "key",
       code: event.code,
@@ -474,6 +618,13 @@ export function ViewportPanel({
     ) {
       return;
     }
+    if (vimFlyMode && !pieActive && !pressedKeysRef.current.has(event.code)) {
+      return;
+    }
+    if (!pieActive && !pressedKeysRef.current.has(event.code)) {
+      return;
+    }
+    pressedKeysRef.current.delete(event.code);
     onViewportInput({
       kind: "key",
       code: event.code,
@@ -483,17 +634,29 @@ export function ViewportPanel({
   }
 
   function handleFocus(_event: ReactFocusEvent<HTMLCanvasElement>) {
+    onFocusPanel?.();
     onViewportInput({ kind: "focus_changed", focused: true });
   }
 
   function handleBlur(_event: ReactFocusEvent<HTMLCanvasElement>) {
+    flushPendingPointerMove();
     lastPointerRef.current = null;
-    onViewportInput({ kind: "focus_changed", focused: false });
+    pressedKeysRef.current.clear();
+    if (rmbDownRef.current) {
+      rmbDownRef.current = false;
+      onRightButtonChange?.(false);
+    }
+    if (!vimFlyMode) {
+      onViewportInput({ kind: "focus_changed", focused: false });
+    }
   }
 
   return (
     <div
-      className={`panel viewport-panel ${isPlaying ? "pie-playing" : isPaused ? "pie-paused" : ""}`}
+      className={`panel viewport-panel ${isPlaying ? "pie-playing" : isPaused ? "pie-paused" : ""} ${
+        vimFlyMode ? "vim-fly-active" : ""
+      } ${vimPanelFocused ? "vim-panel-focused" : ""}`}
+      onPointerDown={() => onFocusPanel?.()}
     >
       <div className="panel-header">
         <div className="panel-actions viewport-title-group">
@@ -791,9 +954,13 @@ export function ViewportPanel({
                 ? "PIE Playing: Click viewport for game input · F6 Pause · F10 Step · Esc / Shift+F5 Stop"
                 : isPaused
                   ? "PIE Paused: Inspect live entities · F5 Resume · F10 Step · Esc / Shift+F5 Stop"
-                  : cameraMode === "3d"
-                    ? "3D: LMB Select/Gizmo · W/E/R Gizmo · Ctrl Snap · RMB Orbit+WASD · MMB/Alt+LMB Pan · Wheel Zoom"
-                    : "2D: LMB Select/Gizmo · W/E/R Gizmo · Ctrl Snap · RMB/MMB Pan · Wheel Zoom"}
+                  : vimFlyMode
+                    ? cameraMode === "3d"
+                      ? "VIM FLY 3D: WASD/QE Move · HJKL/Arrows Look · Shift Fast · +/- Zoom · [/] Speed · f Focus · Esc Exit"
+                      : "VIM FLY 2D: WASD/HJKL/Arrows Pan · Shift Fast · +/- Zoom · f Focus · Esc Exit"
+                    : cameraMode === "3d"
+                      ? "3D: LMB Select/Gizmo · W/E/R Gizmo · RMB+WASD Fly · Space f Vim Fly · MMB/Alt+LMB Pan · Wheel Zoom"
+                      : "2D: LMB Select/Gizmo · W/E/R Gizmo · RMB/MMB Pan · Space f Vim Fly · Wheel Zoom"}
             </div>
           </>
         ) : (

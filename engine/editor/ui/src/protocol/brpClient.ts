@@ -446,4 +446,15 @@ export class BrpClient {
   vfxBurst(params: VfxBurstParams = {}): Promise<VfxBurstResult> {
     return this.call<VfxBurstResult>("engine.vfx.burst", params);
   }
+
+  focusCamera(params: {
+    guid?: string;
+    position?: [number, number, number];
+    distance?: number;
+  } = {}): Promise<{ focus: [number, number, number]; distance: number }> {
+    return this.call<{ focus: [number, number, number]; distance: number }>(
+      "engine.camera.focus",
+      params,
+    );
+  }
 }

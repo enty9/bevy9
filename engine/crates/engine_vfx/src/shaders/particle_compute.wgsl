@@ -31,6 +31,7 @@ struct GpuEmitterParams {
     gravity_scroll: vec4<f32>,
     vortex_params: vec4<f32>,
     vortex_pull_coll: vec4<f32>,
+    origin_shift: vec4<f32>,
     collider_meta: vec4<u32>,
     size_curve: array<vec4<f32>, 16>,
     vel_curve: array<vec4<f32>, 16>,
@@ -134,7 +135,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     let flags = params.counts.w;
     let reset_all = (flags & FLAG_RESET_ALL) != 0u;
+    let is_local = (flags & FLAG_LOCAL_SPACE) != 0u;
     let dt = params.emitter_pos_dt.w;
+    let origin_shift = params.origin_shift.xyz;
+    let has_shift = !is_local && dot(origin_shift, origin_shift) > 0.0;
 
     if (reset_all && dt <= 0.0) {
         particles[idx].pos_age = vec4<f32>(0.0, 0.0, 0.0, 0.0);
@@ -145,10 +149,16 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     if (dt <= 0.0) {
+        if (has_shift) {
+            var shifted = particles[idx];
+            if (shifted.vel_life.w > 0.0 && shifted.pos_age.w < shifted.vel_life.w) {
+                shifted.pos_age = vec4<f32>(shifted.pos_age.xyz - origin_shift, shifted.pos_age.w);
+                particles[idx] = shifted;
+            }
+        }
         return;
     }
 
-    let is_local = (flags & FLAG_LOCAL_SPACE) != 0u;
     let is_2d = (flags & FLAG_IS_2D) != 0u;
     let kill_on_hit = (flags & FLAG_KILL_ON_HIT) != 0u;
     let shape_shell = (flags & FLAG_SHAPE_SHELL) != 0u;
@@ -167,6 +177,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         p.size_rot = vec4<f32>(0.0, 0.0, 0.0, 0.0);
     }
     let alive = p.vel_life.w > 0.0 && p.pos_age.w < p.vel_life.w;
+    if (alive && has_shift) {
+        p.pos_age = vec4<f32>(p.pos_age.xyz - origin_shift, p.pos_age.w);
+    }
 
     var rng = pcg_seed(params.counts.z + idx * 1664525u + 1013904223u);
 

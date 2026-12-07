@@ -1,19 +1,31 @@
 import {
+  useCallback,
+  useEffect,
+  useImperativeHandle,
   useMemo,
+  useRef,
   useState,
   type DragEvent as ReactDragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+  type Ref,
 } from "react";
 import {
+  AudioWaveform,
+  Box,
   ChevronDown,
   ChevronRight,
+  Crosshair,
   Eye,
   EyeOff,
+  FileCode2,
   FolderOpen,
+  Grid2x2,
   Package,
   Pencil,
   Plus,
   Search,
+  Sparkles,
   Trash2,
 } from "lucide-react";
 import type {
@@ -21,22 +33,45 @@ import type {
   PrefabFileEntry,
   SceneTreeNode,
 } from "../protocol/types";
+import type { ContextMenuSection, ViewportRect } from "../lib/contextMenu";
+import type { CreatableObjectKind } from "../lib/objectNaming";
+import { focusEditorWindow } from "../lib/tauriBridge";
+import { ContextMenu } from "./ContextMenu";
+
+export interface OutlinerPanelHandle {
+  moveSelection: (delta: 1 | -1) => void;
+  selectFirst: () => void;
+  selectLast: () => void;
+  expandOrCollapseSelected: (expand: boolean) => void;
+  startRenameSelected: () => void;
+  toggleVisibilitySelected: () => void;
+  deleteSelected: () => void;
+  openAddMenu: () => void;
+  focusSearch: () => void;
+}
 
 interface OutlinerPanelProps {
+  ref?: Ref<OutlinerPanelHandle>;
   roots: SceneTreeNode[];
   selectedGuids: string[];
   prefabs: PrefabFileEntry[];
   connected: boolean;
   pieActive?: boolean;
+  vimPanelFocused?: boolean;
+  onFocusPanel?: () => void;
   onSelect: (guids: string[]) => void;
   onToggleVisibility: (node: SceneTreeNode) => void;
   onSpawnPreset: (preset: EntityPresetKind, parentGuid: string | null) => void;
   onSpawnPrefab: (path: string, parentGuid: string | null) => void;
   onBrowseSpawnPrefab: (parentGuid: string | null) => void;
+  onRequestCreateObject?: (kind: CreatableObjectKind) => void;
+  onRequestCreateTilemap?: () => void;
+  onFocusEntity?: (guid: string) => void;
   onRename: (node: SceneTreeNode, newName: string) => void;
   onDelete: (node: SceneTreeNode) => void;
   onReparent: (guid: string, parentGuid: string | null) => void;
   onCollapse: () => void;
+  onMenuOpenChange?: (open: boolean) => void;
 }
 
 interface PresetGroup {
@@ -126,27 +161,97 @@ function filterTree(nodes: SceneTreeNode[], query: string): SceneTreeNode[] {
   return out;
 }
 
+function flattenVisibleTree(
+  nodes: SceneTreeNode[],
+  collapsedGuids: Set<string>,
+  expandAll: boolean,
+): SceneTreeNode[] {
+  const out: SceneTreeNode[] = [];
+  const visit = (list: SceneTreeNode[]) => {
+    for (const node of list) {
+      out.push(node);
+      if (node.children.length > 0 && (expandAll || !collapsedGuids.has(node.guid))) {
+        visit(node.children);
+      }
+    }
+  };
+  visit(nodes);
+  return out;
+}
+
+function renderMenuIcon(icon?: string) {
+  switch (icon) {
+    case "model":
+      return <Box size={13} className="cb-kind-icon kind-gltf" />;
+    case "vfx":
+      return <Sparkles size={13} className="cb-kind-icon kind-vfx" />;
+    case "audio":
+      return <AudioWaveform size={13} className="cb-kind-icon kind-agraph" />;
+    case "script":
+      return <FileCode2 size={13} className="cb-kind-icon kind-script" />;
+    case "tilemap":
+      return <Grid2x2 size={13} className="cb-kind-icon kind-tilemap" />;
+    case "prefab":
+      return <Package size={12} />;
+    case "browse":
+      return <FolderOpen size={12} />;
+    case "rename":
+      return <Pencil size={12} />;
+    case "vis_on":
+      return <Eye size={12} />;
+    case "vis_off":
+      return <EyeOff size={12} />;
+    case "focus":
+      return <Crosshair size={12} />;
+    case "delete":
+      return <Trash2 size={12} />;
+    case "plus":
+      return <Plus size={12} />;
+    default:
+      return null;
+  }
+}
+
+interface OutlinerMenuState {
+  mode: "add_button" | "context_empty" | "context_node";
+  x: number;
+  y: number;
+  anchorRect?: ViewportRect;
+  targetNode?: SceneTreeNode;
+  autoFocusSearch?: boolean;
+}
+
 export function OutlinerPanel({
+  ref,
   roots,
   selectedGuids,
   prefabs,
   connected,
   pieActive = false,
+  vimPanelFocused = false,
+  onFocusPanel,
   onSelect,
   onToggleVisibility,
   onSpawnPreset,
   onSpawnPrefab,
   onBrowseSpawnPrefab,
+  onRequestCreateObject,
+  onRequestCreateTilemap,
+  onFocusEntity,
   onRename,
   onDelete,
   onReparent,
   onCollapse,
+  onMenuOpenChange,
 }: OutlinerPanelProps) {
+  const addButtonRef = useRef<HTMLButtonElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const treeRef = useRef<HTMLDivElement | null>(null);
   const [search, setSearch] = useState("");
   const [collapsedGuids, setCollapsedGuids] = useState<Set<string>>(
     () => new Set(),
   );
-  const [addMenuOpen, setAddMenuOpen] = useState(false);
+  const [menuState, setMenuState] = useState<OutlinerMenuState | null>(null);
   const [spawnUnderSelected, setSpawnUnderSelected] = useState(true);
   const [editingGuid, setEditingGuid] = useState<string | null>(null);
   const [editingDraft, setEditingDraft] = useState("");
@@ -163,6 +268,53 @@ export function OutlinerPanel({
     () => filterTree(roots, normalizedSearch),
     [roots, normalizedSearch],
   );
+  const flatVisible = useMemo(
+    () => flattenVisibleTree(visibleRoots, collapsedGuids, normalizedSearch.length > 0),
+    [visibleRoots, collapsedGuids, normalizedSearch],
+  );
+
+  useEffect(() => {
+    if (selectedGuids.length === 0) return;
+    const selectedEl = treeRef.current?.querySelector<HTMLElement>(".outliner-row.selected");
+    selectedEl?.scrollIntoView({ block: "nearest" });
+  }, [selectedGuids]);
+
+  const setMenuOpen = useCallback(
+    (next: OutlinerMenuState | null) => {
+      setMenuState(next);
+      onMenuOpenChange?.(next !== null);
+    },
+    [onMenuOpenChange],
+  );
+
+  const closeMenu = useCallback(() => {
+    setMenuOpen(null);
+  }, [setMenuOpen]);
+
+  const openAddMenuAtButton = useCallback(
+    (autoFocusSearch = false) => {
+      if (!connected) return;
+      const rect = addButtonRef.current?.getBoundingClientRect();
+      const anchorRect: ViewportRect | undefined = rect
+        ? {
+            left: rect.left,
+            top: rect.top,
+            right: rect.right,
+            bottom: rect.bottom,
+            width: rect.width,
+            height: rect.height,
+          }
+        : undefined;
+      setMenuOpen({
+        mode: "add_button",
+        x: rect ? rect.left : 24,
+        y: rect ? rect.bottom + 4 : 80,
+        anchorRect,
+        autoFocusSearch,
+      });
+    },
+    [connected, setMenuOpen],
+  );
 
   function toggleExpand(guid: string) {
     setCollapsedGuids((prev) => {
@@ -176,10 +328,11 @@ export function OutlinerPanel({
     });
   }
 
-  function startRename(node: SceneTreeNode) {
+  const startRename = useCallback((node: SceneTreeNode) => {
+    focusEditorWindow();
     setEditingGuid(node.guid);
     setEditingDraft(node.name);
-  }
+  }, []);
 
   function commitRename(node: SceneTreeNode) {
     const trimmed = editingDraft.trim();
@@ -192,6 +345,98 @@ export function OutlinerPanel({
   function cancelRename() {
     setEditingGuid(null);
   }
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      moveSelection(delta) {
+        if (flatVisible.length === 0) return;
+        const currentIdx = selectedGuids.length
+          ? flatVisible.findIndex((n) => n.guid === selectedGuids[0])
+          : -1;
+        const nextIdx =
+          currentIdx < 0
+            ? delta > 0
+              ? 0
+              : flatVisible.length - 1
+            : Math.max(0, Math.min(flatVisible.length - 1, currentIdx + delta));
+        onSelect([flatVisible[nextIdx].guid]);
+      },
+      selectFirst() {
+        if (flatVisible.length > 0) {
+          onSelect([flatVisible[0].guid]);
+        }
+      },
+      selectLast() {
+        if (flatVisible.length > 0) {
+          onSelect([flatVisible[flatVisible.length - 1].guid]);
+        }
+      },
+      expandOrCollapseSelected(expand) {
+        const current = selectedGuids.length
+          ? findNode(roots, selectedGuids[0])
+          : null;
+        if (!current) return;
+        if (expand) {
+          if (current.children.length > 0 && collapsedGuids.has(current.guid)) {
+            setCollapsedGuids((prev) => {
+              const next = new Set(prev);
+              next.delete(current.guid);
+              return next;
+            });
+          } else if (current.children.length > 0) {
+            onSelect([current.children[0].guid]);
+          }
+        } else {
+          if (current.children.length > 0 && !collapsedGuids.has(current.guid)) {
+            setCollapsedGuids((prev) => {
+              const next = new Set(prev);
+              next.add(current.guid);
+              return next;
+            });
+          } else if (current.parent_guid) {
+            onSelect([current.parent_guid]);
+          }
+        }
+      },
+      startRenameSelected() {
+        if (!connected || selectedGuids.length === 0) return;
+        const node = findNode(roots, selectedGuids[0]);
+        if (node) startRename(node);
+      },
+      toggleVisibilitySelected() {
+        if (!connected || selectedGuids.length === 0) return;
+        const node = findNode(roots, selectedGuids[0]);
+        if (node) onToggleVisibility(node);
+      },
+      deleteSelected() {
+        if (!connected || pieActive || selectedGuids.length === 0) return;
+        const node = findNode(roots, selectedGuids[0]);
+        if (node) onDelete(node);
+      },
+      openAddMenu() {
+        openAddMenuAtButton(true);
+      },
+      focusSearch() {
+        focusEditorWindow();
+        searchInputRef.current?.focus({ preventScroll: true });
+        searchInputRef.current?.select();
+      },
+    }),
+    [
+      flatVisible,
+      selectedGuids,
+      roots,
+      collapsedGuids,
+      connected,
+      pieActive,
+      onSelect,
+      startRename,
+      onToggleVisibility,
+      onDelete,
+      openAddMenuAtButton,
+    ],
+  );
 
   function handleContainerKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
     if (editingGuid !== null || pieActive) {
@@ -237,6 +482,226 @@ export function OutlinerPanel({
     setDragOverGuid(null);
   }
 
+  function handleTreeContextMenu(event: ReactMouseEvent<HTMLDivElement>) {
+    event.preventDefault();
+    onFocusPanel?.();
+    if (!connected) return;
+    setMenuOpen({
+      mode: "context_empty",
+      x: event.clientX,
+      y: event.clientY,
+      autoFocusSearch: false,
+    });
+  }
+
+  function handleRowContextMenu(
+    event: ReactMouseEvent<HTMLDivElement>,
+    node: SceneTreeNode,
+  ) {
+    event.preventDefault();
+    event.stopPropagation();
+    onFocusPanel?.();
+    if (!selectedSet.has(node.guid)) {
+      onSelect([node.guid]);
+    }
+    if (!connected) return;
+    setMenuOpen({
+      mode: "context_node",
+      x: event.clientX,
+      y: event.clientY,
+      targetNode: node,
+      autoFocusSearch: false,
+    });
+  }
+
+  const menuSections = useMemo<ContextMenuSection[]>(() => {
+    if (!menuState) {
+      return [];
+    }
+    const sections: ContextMenuSection[] = [];
+    const targetNode = menuState.targetNode ?? null;
+    const parentGuidForSpawn =
+      menuState.mode === "context_node" && targetNode
+        ? targetNode.guid
+        : spawnUnderSelected && selectedGuids.length > 0
+          ? selectedGuids[0]
+          : null;
+
+    if (menuState.mode === "context_node" && targetNode) {
+      const entityItems = [
+        {
+          id: "entity:rename",
+          label: `Rename "${targetNode.name}"`,
+          hint: "r",
+          icon: "rename",
+          disabled: !connected,
+          onSelect: () => startRename(targetNode),
+        },
+        {
+          id: "entity:vis",
+          label: targetNode.visible ? "Hide Entity" : "Show Entity",
+          hint: "za",
+          icon: targetNode.visible ? "vis_off" : "vis_on",
+          disabled: !connected,
+          onSelect: () => onToggleVisibility(targetNode),
+        },
+        ...(onFocusEntity
+          ? [
+              {
+                id: "entity:focus",
+                label: "Focus Camera on Entity",
+                hint: "f",
+                icon: "focus",
+                disabled: !connected,
+                onSelect: () => onFocusEntity(targetNode.guid),
+              },
+            ]
+          : []),
+        ...(targetNode.parent_guid
+          ? [
+              {
+                id: "entity:root",
+                label: "Move to Scene Root",
+                icon: "plus",
+                disabled: !connected,
+                onSelect: () => onReparent(targetNode.guid, null),
+              },
+            ]
+          : []),
+        {
+          id: "entity:delete",
+          label: "Delete Entity",
+          hint: "dd",
+          icon: "delete",
+          danger: true,
+          disabled: !connected || pieActive,
+          onSelect: () => onDelete(targetNode),
+        },
+      ];
+      sections.push({
+        id: "entity_actions",
+        label: `Entity · ${targetNode.name}`,
+        items: entityItems,
+      });
+    }
+
+    const createAssetItems = [];
+    if (onRequestCreateObject) {
+      createAssetItems.push(
+        {
+          id: "create:model",
+          label: "New 3D Model (Blender .glb)",
+          hint: "Space c m",
+          keywords: "blender mesh glb 3d",
+          icon: "model",
+          onSelect: () => onRequestCreateObject("model"),
+        },
+        {
+          id: "create:vfx",
+          label: "New VFX Particle Effect",
+          hint: "Space c v",
+          keywords: "particles vfx.ron gpu",
+          icon: "vfx",
+          onSelect: () => onRequestCreateObject("vfx"),
+        },
+        {
+          id: "create:audio",
+          label: "New Audio DSP Graph",
+          hint: "Space c a",
+          keywords: "sound music firewheel agraph",
+          icon: "audio",
+          onSelect: () => onRequestCreateObject("audio_graph"),
+        },
+        {
+          id: "create:script",
+          label: "New Visual Script (.rhai)",
+          hint: "Space c s",
+          keywords: "code blueprint graph rhai",
+          icon: "script",
+          onSelect: () => onRequestCreateObject("visual_script"),
+        },
+      );
+    }
+    if (onRequestCreateTilemap && !pieActive) {
+      createAssetItems.push({
+        id: "create:tilemap",
+        label: "New Tilemap",
+        hint: "Space c t",
+        keywords: "2d grid tiles",
+        icon: "tilemap",
+        onSelect: () => onRequestCreateTilemap(),
+      });
+    }
+    if (createAssetItems.length > 0) {
+      sections.push({
+        id: "create_assets",
+        label: "Create Asset",
+        items: createAssetItems,
+      });
+    }
+
+    const prefixLabel =
+      menuState.mode === "context_node" && targetNode
+        ? `Add Child · `
+        : "Spawn Entity · ";
+    for (const group of PRESET_GROUPS) {
+      sections.push({
+        id: `preset_${group.label}`,
+        label: `${prefixLabel}${group.label}`,
+        items: group.items.map((item) => ({
+          id: `preset:${item.kind}`,
+          label: item.label,
+          keywords: `${group.label} ${item.kind} spawn entity`,
+          icon: item.kind === "vfx_emitter" ? "vfx" : "plus",
+          disabled: !connected,
+          onSelect: () => onSpawnPreset(item.kind, parentGuidForSpawn),
+        })),
+      });
+    }
+
+    sections.push({
+      id: "prefabs",
+      label: menuState.mode === "context_node" ? "Spawn Child Prefab" : "Prefabs",
+      items: [
+        ...prefabs.map((prefab) => ({
+          id: `prefab:${prefab.relative_path}`,
+          label: prefab.name,
+          hint: "Prefab",
+          keywords: prefab.relative_path,
+          icon: "prefab",
+          disabled: !connected,
+          onSelect: () => onSpawnPrefab(prefab.relative_path, parentGuidForSpawn),
+        })),
+        {
+          id: "prefab:browse",
+          label: "Browse .prefab.ron...",
+          icon: "browse",
+          disabled: !connected,
+          onSelect: () => onBrowseSpawnPrefab(parentGuidForSpawn),
+        },
+      ],
+    });
+
+    return sections;
+  }, [
+    menuState,
+    spawnUnderSelected,
+    selectedGuids,
+    connected,
+    pieActive,
+    prefabs,
+    startRename,
+    onToggleVisibility,
+    onFocusEntity,
+    onReparent,
+    onDelete,
+    onRequestCreateObject,
+    onRequestCreateTilemap,
+    onSpawnPreset,
+    onSpawnPrefab,
+    onBrowseSpawnPrefab,
+  ]);
+
   function renderNode(node: SceneTreeNode, depth: number) {
     const hasChildren = node.children.length > 0;
     const isExpanded =
@@ -278,6 +743,7 @@ export function OutlinerPanel({
             setDragOverGuid(null);
           }}
           onClick={(e) => {
+            onFocusPanel?.();
             if (isEditing) {
               return;
             }
@@ -291,6 +757,7 @@ export function OutlinerPanel({
               onSelect([node.guid]);
             }
           }}
+          onContextMenu={(e) => handleRowContextMenu(e, node)}
           onDoubleClick={() => {
             if (connected) {
               startRename(node);
@@ -327,6 +794,11 @@ export function OutlinerPanel({
               value={editingDraft}
               autoFocus
               onClick={(e) => e.stopPropagation()}
+              onPointerDown={() => focusEditorWindow()}
+              onFocus={(e) => {
+                focusEditorWindow();
+                e.target.select();
+              }}
               onChange={(e) => setEditingDraft(e.target.value)}
               onBlur={() => commitRename(node)}
               onKeyDown={(e) => {
@@ -405,95 +877,32 @@ export function OutlinerPanel({
   }
 
   return (
-    <div className="panel" tabIndex={-1} onKeyDown={handleContainerKeyDown}>
+    <div
+      className={`panel ${vimPanelFocused ? "vim-panel-focused" : ""}`}
+      tabIndex={-1}
+      onPointerDown={() => onFocusPanel?.()}
+      onKeyDown={handleContainerKeyDown}
+    >
       <div className="panel-header">
         <span>World Outliner</span>
         <div className="panel-actions">
-          <div className="popover-anchor">
-            <button
-              type="button"
-              className="ghost-btn"
-              disabled={!connected}
-              title="Add Entity"
-              onClick={() => setAddMenuOpen((open) => !open)}
-            >
-              <Plus size={13} />
-              Add
-            </button>
-
-            {addMenuOpen && (
-              <div className="popover-card outliner-add-menu">
-                <label className="checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={spawnUnderSelected && selectedGuids.length > 0}
-                    disabled={selectedGuids.length === 0}
-                    onChange={(e) => setSpawnUnderSelected(e.target.checked)}
-                  />
-                  <span>Spawn under selected</span>
-                </label>
-
-                {PRESET_GROUPS.map((group) => (
-                  <div key={group.label} className="preset-group">
-                    <div className="preset-group-label">{group.label}</div>
-                    {group.items.map((item) => (
-                      <button
-                        key={item.kind}
-                        type="button"
-                        className="ghost-btn preset-btn"
-                        onClick={() => {
-                          setAddMenuOpen(false);
-                          const parentGuid =
-                            spawnUnderSelected && selectedGuids.length > 0
-                              ? selectedGuids[0]
-                              : null;
-                          onSpawnPreset(item.kind, parentGuid);
-                        }}
-                      >
-                        {item.label}
-                      </button>
-                    ))}
-                  </div>
-                ))}
-
-                <div className="preset-group">
-                  <div className="preset-group-label">Prefabs</div>
-                  {prefabs.map((prefab) => (
-                    <button
-                      key={prefab.relative_path}
-                      type="button"
-                      className="ghost-btn preset-btn"
-                      title={prefab.relative_path}
-                      onClick={() => {
-                        setAddMenuOpen(false);
-                        const parentGuid =
-                          spawnUnderSelected && selectedGuids.length > 0
-                            ? selectedGuids[0]
-                            : null;
-                        onSpawnPrefab(prefab.relative_path, parentGuid);
-                      }}
-                    >
-                      <Package size={12} /> {prefab.name}
-                    </button>
-                  ))}
-                  <button
-                    type="button"
-                    className="ghost-btn preset-btn"
-                    onClick={() => {
-                      setAddMenuOpen(false);
-                      const parentGuid =
-                        spawnUnderSelected && selectedGuids.length > 0
-                          ? selectedGuids[0]
-                          : null;
-                      onBrowseSpawnPrefab(parentGuid);
-                    }}
-                  >
-                    <FolderOpen size={12} /> Browse .prefab.ron...
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
+          <button
+            ref={addButtonRef}
+            type="button"
+            className={`ghost-btn ${menuState?.mode === "add_button" ? "active-toggle" : ""}`}
+            disabled={!connected}
+            title="Add Entity or Create Asset (or Right-Click in Outliner)"
+            onClick={() => {
+              if (menuState?.mode === "add_button") {
+                closeMenu();
+              } else {
+                openAddMenuAtButton(false);
+              }
+            }}
+          >
+            <Plus size={13} />
+            Add
+          </button>
 
           <button
             type="button"
@@ -509,11 +918,34 @@ export function OutlinerPanel({
       <div className="outliner-search-wrap">
         <Search size={13} className="muted" />
         <input
+          ref={searchInputRef}
           type="text"
           className="outliner-search-input"
           value={search}
-          placeholder="Search entities..."
+          placeholder="Search entities... (/)"
+          onPointerDown={() => focusEditorWindow()}
+          onFocus={() => {
+            focusEditorWindow();
+            onFocusPanel?.();
+          }}
           onChange={(e) => setSearch(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              e.stopPropagation();
+              if (
+                flatVisible.length > 0 &&
+                !flatVisible.some((node) => selectedSet.has(node.guid))
+              ) {
+                onSelect([flatVisible[0].guid]);
+              }
+              e.currentTarget.blur();
+            } else if (e.key === "Escape") {
+              e.stopPropagation();
+              setSearch("");
+              e.currentTarget.blur();
+            }
+          }}
         />
         {search && (
           <button
@@ -556,17 +988,55 @@ export function OutlinerPanel({
         </div>
       )}
 
-      <div className="panel-body outliner-tree">
+      <div
+        ref={treeRef}
+        className="panel-body outliner-tree"
+        onContextMenu={handleTreeContextMenu}
+      >
         {visibleRoots.length === 0 ? (
           <div className="muted" style={{ padding: 6 }}>
             {roots.length === 0
-              ? "Scene is empty. Click + Add to spawn an entity."
+              ? "Scene is empty. Click + Add or right-click to spawn an entity or create an asset."
               : "No entities match the search filter."}
           </div>
         ) : (
           visibleRoots.map((root) => renderNode(root, 0))
         )}
       </div>
+
+      <ContextMenu
+        open={menuState !== null}
+        x={menuState?.x ?? 0}
+        y={menuState?.y ?? 0}
+        anchorRect={menuState?.anchorRect}
+        triggerRef={menuState?.mode === "add_button" ? addButtonRef : undefined}
+        alignRight={false}
+        width={260}
+        title={
+          menuState?.mode === "context_node" && menuState.targetNode
+            ? menuState.targetNode.name
+            : "World Outliner"
+        }
+        searchable
+        searchPlaceholder="Filter entities & assets..."
+        autoFocusSearch={menuState?.autoFocusSearch ?? false}
+        headerExtra={
+          menuState?.mode !== "context_node" ? (
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={spawnUnderSelected && selectedGuids.length > 0}
+                disabled={selectedGuids.length === 0}
+                onChange={(e) => setSpawnUnderSelected(e.target.checked)}
+              />
+              <span>Spawn under selected</span>
+            </label>
+          ) : undefined
+        }
+        sections={menuSections}
+        onClose={closeMenu}
+        renderIcon={renderMenuIcon}
+      />
     </div>
   );
 }

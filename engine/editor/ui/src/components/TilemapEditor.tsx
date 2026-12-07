@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type PointerEvent } from "react";
 import { newLayer, paint, type Cell, type Layer, type Tilemap, type Tool } from "../lib/tilemap";
+import { focusEditorWindow } from "../lib/tauriBridge";
 import type { BrpClient } from "../protocol/brpClient";
 import type { AssetRecord } from "../protocol/types";
 
@@ -30,6 +31,7 @@ export function TilemapEditor({ client, uuid, folder, assets, close }: Props) {
   useEffect(() => {
     let active = true;
     const el = dialog.current!;
+    focusEditorWindow();
     el.showModal();
     if (uuid) void client.call<{ map: Tilemap; hash: string }>("engine.tilemap.open", { uuid }).then(res => {
       if (active) { setMap(res.map); setHash(res.hash); }

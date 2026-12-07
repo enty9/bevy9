@@ -1,0 +1,5 @@
+(
+    schema_version: 1, uuid: ("ed100000-0000-4000-8000-000000000002"), kind: scene,
+    source_hash: "c37021d0d83af6490f620deca85c68725e61e1c70b868dcf9e738123e81a40f6",
+    tags: [], dependencies: [], import_settings: (kind: "generic"),
+)

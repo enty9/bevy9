@@ -124,7 +124,7 @@ impl Default for ViewportConfig {
             camera_mode: ViewportCameraMode::Mode3D,
             width: 1280,
             height: 720,
-            target_fps: 30,
+            target_fps: 60,
             show_grid: true,
             clear_color: Color::srgb(0.08, 0.10, 0.14),
             window_title: "Bevy9 Viewport".to_owned(),
@@ -371,6 +371,24 @@ pub(crate) fn sync_viewport_transport(
     }
 }
 
+/// Returns `true` when enough time has elapsed since `last_capture_secs` to emit a new
+/// offscreen frame for `target_fps`.
+///
+/// Uses a 15% jitter tolerance so a 60 Hz event loop with sub-millisecond timer or GPU
+/// readback variance does not drop alternating frames and cause 60/30 FPS judder.
+#[must_use]
+pub fn should_capture_offscreen_frame(
+    now_secs: f64,
+    last_capture_secs: f64,
+    target_fps: u32,
+) -> bool {
+    if target_fps == 0 || last_capture_secs <= 0.0 || now_secs < last_capture_secs {
+        return true;
+    }
+    let min_interval = (1.0 / f64::from(target_fps)) * 0.85;
+    (now_secs - last_capture_secs) >= min_interval
+}
+
 fn on_readback_complete(
     event: On<ReadbackComplete>,
     config: Res<ViewportConfig>,
@@ -383,11 +401,8 @@ fn on_readback_complete(
     }
 
     let now = time.elapsed_secs_f64();
-    if config.target_fps > 0 {
-        let min_interval = 1.0 / f64::from(config.target_fps);
-        if state.last_capture_secs > 0.0 && (now - state.last_capture_secs) < min_interval {
-            return;
-        }
+    if !should_capture_offscreen_frame(now, state.last_capture_secs, config.target_fps) {
+        return;
     }
 
     let width = state.allocated_size.x;
@@ -446,5 +461,40 @@ mod tests {
         assert!(unpack_aligned_rgba8(&[1, 2, 3, 4], 100, 4).is_none());
         assert!(unpack_aligned_rgba8(&[], 0, 10).is_none());
         assert!(unpack_aligned_rgba8(&[], 10, 0).is_none());
+    }
+
+    #[test]
+    fn offscreen_capture_pacing_avoids_60hz_jitter_frame_drops_while_throttling_bursts() {
+        // Simulate a 60 Hz event loop with +/-1.5 ms timer/readback jitter: zero frames dropped.
+        let mut last_capture = 0.0_f64;
+        let mut now = 1.0_f64;
+        let deltas = [0.0155, 0.0178, 0.0160, 0.0164, 0.0172, 0.0158, 0.0166, 0.0169];
+        for (idx, dt) in deltas.iter().enumerate() {
+            now += dt;
+            assert!(
+                should_capture_offscreen_frame(now, last_capture, 60),
+                "60 Hz jitter frame {idx} (dt={dt}s) must not be dropped"
+            );
+            last_capture = now;
+        }
+
+        // Unthrottled 240 Hz bursts (~4.16 ms apart) are still throttled cleanly.
+        let mut burst_captures = 0_u32;
+        let mut burst_last = 0.0_f64;
+        let mut t = 0.0_f64;
+        for _ in 0..240 {
+            t += 1.0 / 240.0;
+            if should_capture_offscreen_frame(t, burst_last, 60) {
+                burst_captures += 1;
+                burst_last = t;
+            }
+        }
+        assert!(
+            (55..=72).contains(&burst_captures),
+            "240 Hz loop with target_fps=60 should capture ~60-70 fps, got {burst_captures}"
+        );
+
+        // target_fps == 0 disables throttling.
+        assert!(should_capture_offscreen_frame(1.001, 1.000, 0));
     }
 }

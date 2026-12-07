@@ -30,8 +30,10 @@ import type {
 interface ToolbarProps {
   brpClient: BrpClient | null;
   projectKey: string;
+  projectDisplayName: string;
+  projectWorldMode: WorldMode | null;
+  isHybridProject: boolean;
   physicsDebug: boolean;
-  samples: ProjectSummary[];
   activeProject: ProjectSummary | null;
   hostStatus: EngineHostStatus;
   ipcState: IpcConnectionState;
@@ -43,7 +45,6 @@ interface ToolbarProps {
   pieBusy: boolean;
   metrics: FrameMetrics;
   busy: boolean;
-  onSelectProject: (projectDir: string) => void;
   onBrowseProject: () => void;
   onProjectSettings: () => void;
   onBuildExport: () => void;
@@ -68,8 +69,10 @@ interface ToolbarProps {
 export function Toolbar({
   brpClient,
   projectKey,
+  projectDisplayName,
+  projectWorldMode,
+  isHybridProject,
   physicsDebug,
-  samples,
   activeProject,
   hostStatus,
   ipcState,
@@ -81,7 +84,6 @@ export function Toolbar({
   pieBusy,
   metrics,
   busy,
-  onSelectProject,
   onBrowseProject,
   onProjectSettings,
   onBuildExport,
@@ -140,14 +142,6 @@ export function Toolbar({
     };
   }, [newPopoverOpen]);
 
-  const projectOptions = [...samples];
-  if (
-    activeProject &&
-    !projectOptions.some((item) => item.root_dir === activeProject.root_dir)
-  ) {
-    projectOptions.unshift(activeProject);
-  }
-
   const hostRunning = hostStatus.state === "running" || ipcState === "connected";
   const connectionLabel =
     ipcState === "connected"
@@ -171,7 +165,10 @@ export function Toolbar({
     event.preventDefault();
     const trimmed = newSceneName.trim() || "Untitled Scene";
     setNewPopoverOpen(false);
-    onNewScene(trimmed, newWorldMode);
+    const effectiveMode: WorldMode = isHybridProject
+      ? newWorldMode
+      : (projectWorldMode ?? (cameraMode === "2d" ? "2d" : "3d"));
+    onNewScene(trimmed, effectiveMode);
   }
 
   return (
@@ -182,27 +179,16 @@ export function Toolbar({
           <span>Bevy9</span>
         </div>
 
-        <label className="toolbar-field" title="Active project">
-          <select
-            className="select-input"
-            disabled={busy || projectOptions.length === 0}
-            value={activeProject?.root_dir ?? ""}
-            onChange={(e) => {
-              if (e.target.value) {
-                onSelectProject(e.target.value);
-              }
-            }}
-          >
-            {projectOptions.length === 0 && (
-              <option value="">No project loaded</option>
-            )}
-            {projectOptions.map((project) => (
-              <option key={project.root_dir} value={project.root_dir}>
-                {project.name} ({project.default_mode.toUpperCase()})
-              </option>
-            ))}
-          </select>
-        </label>
+        <span
+          className="toolbar-project-name"
+          title={
+            activeProject
+              ? `${activeProject.name} (${activeProject.root_dir})`
+              : projectDisplayName
+          }
+        >
+          {projectDisplayName}
+        </span>
 
         <button
           type="button"
@@ -234,7 +220,13 @@ export function Toolbar({
                 : "Create new scene"
             }
             onClick={() => {
-              setNewWorldMode(cameraMode === "2d" ? "2d" : "3d");
+              setNewWorldMode(
+                isHybridProject
+                  ? cameraMode === "2d"
+                    ? "2d"
+                    : "3d"
+                  : (projectWorldMode ?? (cameraMode === "2d" ? "2d" : "3d")),
+              );
               setNewPopoverOpen((open) => !open);
             }}
           >
@@ -253,18 +245,20 @@ export function Toolbar({
                 placeholder="Scene name"
                 autoFocus
               />
-              <div className="segmented">
-                {(["3d", "2d", "hybrid"] as const).map((mode) => (
-                  <button
-                    key={mode}
-                    type="button"
-                    className={`seg-btn ${newWorldMode === mode ? "active" : ""}`}
-                    onClick={() => setNewWorldMode(mode)}
-                  >
-                    {mode.toUpperCase()}
-                  </button>
-                ))}
-              </div>
+              {isHybridProject && (
+                <div className="segmented">
+                  {(["3d", "2d", "hybrid"] as const).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      className={`seg-btn ${newWorldMode === mode ? "active" : ""}`}
+                      onClick={() => setNewWorldMode(mode)}
+                    >
+                      {mode.toUpperCase()}
+                    </button>
+                  ))}
+                </div>
+              )}
               <div className="popover-actions">
                 <button
                   type="button"
@@ -417,31 +411,33 @@ export function Toolbar({
           {sceneDirty ? " *" : ""}
         </span>
 
-        <div
-          className="segmented"
-          title={
-            pieActive
-              ? "Camera mode toggle is disabled during Play-In-Editor"
-              : "Editor viewport camera mode"
-          }
-        >
-          <button
-            type="button"
-            className={`seg-btn ${cameraMode === "3d" ? "active" : ""}`}
-            disabled={!hostRunning || pieActive}
-            onClick={() => onSetCameraMode("3d")}
+        {isHybridProject && (
+          <div
+            className="segmented"
+            title={
+              pieActive
+                ? "Camera mode toggle is disabled during Play-In-Editor"
+                : "Editor viewport camera mode"
+            }
           >
-            3D
-          </button>
-          <button
-            type="button"
-            className={`seg-btn ${cameraMode === "2d" ? "active" : ""}`}
-            disabled={!hostRunning || pieActive}
-            onClick={() => onSetCameraMode("2d")}
-          >
-            2D
-          </button>
-        </div>
+            <button
+              type="button"
+              className={`seg-btn ${cameraMode === "3d" ? "active" : ""}`}
+              disabled={!hostRunning || pieActive}
+              onClick={() => onSetCameraMode("3d")}
+            >
+              3D
+            </button>
+            <button
+              type="button"
+              className={`seg-btn ${cameraMode === "2d" ? "active" : ""}`}
+              disabled={!hostRunning || pieActive}
+              onClick={() => onSetCameraMode("2d")}
+            >
+              2D
+            </button>
+          </div>
+        )}
 
         <div className="toolbar-divider" />
 

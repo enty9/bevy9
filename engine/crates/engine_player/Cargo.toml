@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 engine_navigation.workspace = true
+engine_world.workspace = true
 anyhow.workspace = true
 bevy = { workspace = true, features = ["2d", "3d", "serialize"] }
 bevy_settings.workspace = true

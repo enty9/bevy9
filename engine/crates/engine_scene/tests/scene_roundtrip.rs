@@ -60,6 +60,31 @@ fn setup_scene_app(mode: WorldMode, allow_scene_cameras: bool) -> App {
 }
 
 #[test]
+fn partition_sublevel_rejects_conflicts_without_touching_host_or_guid_index() {
+    use engine_scene::serialization::spawn_sublevel;
+
+    let mut app = setup_scene_app(WorldMode::Mode2D, false);
+    let world = app.world_mut();
+    let level = include_str!("../../../samples/sandbox_3d/assets/world/west.level.ron");
+    let host_guid = EntityGuid::new();
+    let host = world.spawn((SceneEntity, host_guid)).id();
+    let count = world.entities().len();
+    for bad in [
+        level.replace("ed000000-0000-4000-8000-000000000011", &host_guid.to_string()),
+        level.replace("ed000000-0000-4000-8000-000000000011", "ed000000-0000-4000-8000-000000000010"),
+        level.replace("ChildOf\": (4294967294)", "ChildOf\": (4294967290)"),
+        level.replace("ChildOf\": (4294967294)", "ChildOf\": (4294967293)"),
+    ] {
+        assert!(spawn_sublevel(world, &bad).is_err());
+        assert_eq!(world.entities().len(), count);
+        let index = world.resource::<EntityGuidMap>();
+        assert_eq!(index.len(), 1);
+        assert_eq!(index.get_entity(host_guid), Some(host));
+        assert_eq!(*world.resource::<WorldMode>(), WorldMode::Mode2D);
+    }
+}
+
+#[test]
 fn roundtrip_3d_scene_preserves_guids_hierarchy_and_descriptors() {
     let mut source_app = setup_scene_app(WorldMode::Mode3D, true);
 

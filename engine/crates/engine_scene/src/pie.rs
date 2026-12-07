@@ -21,7 +21,7 @@ use crate::{
     prefab::{PrefabInstance, PrefabMember},
     serialization::{
         collect_subtree_entities, load_level_from_str, save_level_to_string, LevelMetadata,
-        SceneError,
+        SceneError, SublevelMember,
     },
 };
 
@@ -112,7 +112,7 @@ pub fn capture_pie_snapshot(world: &World) -> Result<PieSnapshot, SceneError> {
         for arch_entity in archetype.entities() {
             let entity = arch_entity.id();
             let entity_ref = world.entity(entity);
-            if entity_ref.contains::<SceneEntity>() {
+            if entity_ref.contains::<SceneEntity>() && !entity_ref.contains::<SublevelMember>() {
                 entity_count += 1;
                 if let Some(&guid) = entity_ref.get::<EntityGuid>() {
                     entity_guids.push(guid);

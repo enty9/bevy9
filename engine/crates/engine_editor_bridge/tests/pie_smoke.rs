@@ -421,6 +421,205 @@ fn gltf_blend_graph_samples_bones_and_dispatches_markers_in_pie() {
 }
 
 #[test]
+fn partition_streaming_respects_play_pause_step_and_repeated_stop() {
+    let temp = TempDirGuard::new("pie_partition");
+    let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../samples/sandbox_3d/assets/world");
+    for entry in fs::read_dir(assets).unwrap() {
+        let entry = entry.unwrap();
+        fs::copy(entry.path(), temp.path.join("assets").join(entry.file_name())).unwrap();
+    }
+    let mut app = setup_full_pie_app(None, false, Some(&temp.path), None);
+    app.add_plugins(engine_world::EngineWorldPlugin { enabled: true });
+    load_level_from_str(app.world_mut(), include_str!("../../../samples/sandbox_3d/scenes/streaming.level.ron")).unwrap();
+    app.update();
+    let west = EntityGuid::parse_str("ed000000-0000-4000-8000-000000000010").unwrap();
+    let source = EntityGuid::parse_str("ed000000-0000-4000-8000-000000000001").unwrap();
+    let resident = |app: &App| app.world().resource::<EntityGuidMap>().contains_guid(west);
+    for stop_while_resident in [true, false] {
+        app.world_mut().run_schedule(FixedUpdate);
+        assert!(!resident(&app));
+        PieController::play(app.world_mut()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !resident(&app) {
+            assert!(Instant::now() < deadline, "west cell not loaded in PIE");
+            app.update();
+            thread::sleep(Duration::from_millis(2));
+        }
+        PieController::pause(app.world_mut()).unwrap();
+        let snapshot = engine_scene::capture_pie_snapshot(app.world()).unwrap();
+        assert_eq!(snapshot.entity_count, 3);
+        assert!(!snapshot.level_ron.contains("West landmark"));
+        if !stop_while_resident {
+            let probe = app.world().resource::<EntityGuidMap>().get_entity(source).unwrap();
+            app.world_mut().get_mut::<Transform>(probe).unwrap().translation.x = 100.0;
+            app.update();
+            app.world_mut().run_schedule(FixedUpdate);
+            assert!(resident(&app), "pause must freeze residency");
+            PieController::step(app.world_mut(), 1).unwrap();
+            assert!(!resident(&app), "a step must reconcile the moved source");
+        }
+        PieController::stop(app.world_mut()).unwrap();
+        let probe = app.world().resource::<EntityGuidMap>().get_entity(source).unwrap();
+        assert_eq!(app.world().get::<Transform>(probe).unwrap().translation.x, -2.0);
+        assert_eq!(app.world().resource::<EntityGuidMap>().len(), 3);
+    }
+}
+
+#[test]
+fn floating_origin_shifts_in_pie_freezes_in_pause_reports_via_brp_and_restores_on_stop() {
+    use engine_render::camera::EditorCameraState;
+    use engine_world::{EngineWorldPlugin, FloatingOrigin, OriginPinned, WorldOrigin};
+
+    let port = allocate_free_port();
+    let mut app = setup_full_pie_app(Some(port), false, None, None);
+    app.add_plugins(EngineWorldPlugin { enabled: true });
+    app.world()
+        .resource::<bevy_ecs::reflect::AppTypeRegistry>()
+        .write()
+        .register_derived_types();
+
+    let focus_guid = EntityGuid::new();
+    let pinned_guid = EntityGuid::new();
+    let initial_cam_focus = Vec3::new(1.0, 2.0, 3.0);
+    app.world_mut().resource_mut::<EditorCameraState>().focus = initial_cam_focus;
+
+    app.world_mut().spawn((
+        SceneEntity,
+        focus_guid,
+        Transform::from_xyz(12.0, 1.0, 0.0),
+        FloatingOrigin { threshold: 8.0 },
+    ));
+    app.world_mut().spawn((
+        SceneEntity,
+        pinned_guid,
+        Transform::from_xyz(0.0, 5.0, 0.0),
+        OriginPinned,
+    ));
+
+    for _ in 0..2 {
+        // Edit mode must never shift the origin even though translation.x (12.0) > threshold (8.0).
+        app.update();
+        app.world_mut().run_schedule(FixedUpdate);
+        assert_eq!(app.world().resource::<WorldOrigin>().shift_count, 0);
+        let focus = app.world().resource::<EntityGuidMap>().get_entity(focus_guid).unwrap();
+        assert_eq!(app.world().get::<Transform>(focus).unwrap().translation.x, 12.0);
+
+        // Entering PIE shifts immediately on the next fixed tick.
+        PieController::play(app.world_mut()).unwrap();
+        app.world_mut().run_schedule(FixedUpdate);
+        app.update();
+        let origin = *app.world().resource::<WorldOrigin>();
+        assert_eq!(origin.shift_count, 1);
+        assert_eq!(origin.offset, bevy_math::DVec3::new(12.0, 0.0, 0.0));
+        assert_eq!(
+            app.world().get::<Transform>(focus).unwrap().translation.x,
+            0.0
+        );
+        let pinned = app.world().resource::<EntityGuidMap>().get_entity(pinned_guid).unwrap();
+        assert_eq!(
+            app.world().get::<Transform>(pinned).unwrap().translation,
+            Vec3::new(0.0, 5.0, 0.0)
+        );
+        assert_eq!(
+            app.world().resource::<EditorCameraState>().focus,
+            initial_cam_focus - Vec3::new(12.0, 0.0, 0.0)
+        );
+
+        // Pause freezes recentering and exposes live FloatingOriginState via BRP.
+        PieController::pause(app.world_mut()).unwrap();
+        let state_path = "engine_world::origin::FloatingOriginState";
+        let reply = call_brp_raw(
+            &mut app,
+            port,
+            "world.get_components",
+            Some(json!({ "entity": focus.to_bits(), "components": [state_path], "strict": false })),
+        );
+        assert_eq!(reply["result"]["components"][state_path]["active"], true, "{reply}");
+        assert_eq!(reply["result"]["components"][state_path]["shift_count"], 1, "{reply}");
+        assert_eq!(
+            reply["result"]["components"][state_path]["origin_offset"],
+            json!([12.0, 0.0, 0.0]),
+            "{reply}"
+        );
+
+        // Moving past threshold while paused must NOT shift until Step runs.
+        app.world_mut()
+            .get_mut::<Transform>(focus)
+            .unwrap()
+            .translation
+            .x = 10.0;
+        app.update();
+        app.world_mut().run_schedule(FixedUpdate);
+        assert_eq!(app.world().resource::<WorldOrigin>().shift_count, 1);
+
+        PieController::step(app.world_mut(), 1).unwrap();
+        let origin = *app.world().resource::<WorldOrigin>();
+        assert_eq!(origin.shift_count, 2);
+        assert_eq!(origin.offset, bevy_math::DVec3::new(22.0, 0.0, 0.0));
+        assert_eq!(
+            app.world().get::<Transform>(focus).unwrap().translation.x,
+            0.0
+        );
+
+        // Stop restores exact pre-PIE coordinates, resets WorldOrigin, and restores EditorCameraState.
+        PieController::stop(app.world_mut()).unwrap();
+        app.update();
+        assert_eq!(*app.world().resource::<WorldOrigin>(), WorldOrigin::default());
+        let restored = app.world().resource::<EntityGuidMap>().get_entity(focus_guid).unwrap();
+        assert_eq!(
+            app.world().get::<Transform>(restored).unwrap().translation,
+            Vec3::new(12.0, 1.0, 0.0)
+        );
+        assert_eq!(
+            app.world().resource::<EditorCameraState>().focus,
+            initial_cam_focus
+        );
+    }
+
+    // Verify Hybrid mode Paused + Step Z-shift keeps EditorCamera2d.z == 0.0 immediately
+    // and BRP add_component with `{}` inserts OriginPinned cleanly.
+    *app.world_mut().resource_mut::<WorldMode>() = WorldMode::Hybrid;
+    let cam2d = app
+        .world_mut()
+        .spawn((EditorCamera2d, Transform::from_xyz(0.0, 0.0, 0.0)))
+        .id();
+    let target_guid = EntityGuid::new();
+    let target = app
+        .world_mut()
+        .spawn((SceneEntity, target_guid, Transform::from_xyz(0.0, 0.0, 0.0)))
+        .id();
+    let add_reply = call_brp_raw(
+        &mut app,
+        port,
+        "engine.component.add",
+        Some(json!({
+            "guid": target_guid.to_string(),
+            "type_path": "engine_world::origin::OriginPinned",
+            "value": {},
+        })),
+    );
+    assert!(
+        add_reply.get("error").is_none(),
+        "BRP engine.component.add with `{{}}` must insert OriginPinned cleanly: {add_reply}"
+    );
+    assert!(app.world().get::<OriginPinned>(target).is_some());
+
+    let focus = app.world().resource::<EntityGuidMap>().get_entity(focus_guid).unwrap();
+    app.world_mut().get_mut::<Transform>(focus).unwrap().translation = Vec3::new(0.0, 0.0, 20.0);
+    PieController::step(app.world_mut(), 1).unwrap();
+    assert_eq!(
+        app.world().resource::<WorldOrigin>().offset,
+        bevy_math::DVec3::new(0.0, 0.0, 20.0)
+    );
+    assert_eq!(
+        app.world().get::<Transform>(cam2d).unwrap().translation.z,
+        0.0,
+        "EditorCamera2d Z must stay 0.0 immediately after a Hybrid-mode Z origin shift during Step"
+    );
+    PieController::stop(app.world_mut()).unwrap();
+}
+
+#[test]
 fn navigation_patrol_steps_freezes_reports_active_leaf_and_restores() {
     use engine_navigation::{BehaviorTrace, EngineNavigationPlugin, TreeStatus};
     let temp = TempDirGuard::new("pie_patrol");

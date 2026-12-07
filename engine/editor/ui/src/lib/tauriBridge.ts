@@ -60,6 +60,13 @@ export function isRunningInTauri(): boolean {
   return isTauri();
 }
 
+export function focusEditorWindow(): void {
+  if (!isTauri()) {
+    return;
+  }
+  void invoke("focus_editor_window").catch(() => {});
+}
+
 let openNativeDialogs = 0;
 const nativeDialogListeners = new Set<(open: boolean) => void>();
 

@@ -1,0 +1,5 @@
+(
+    schema_version: 1, uuid: ("ed100000-0000-4000-8000-000000000004"), kind: script,
+    source_hash: "183c95c45054f5a89fdb55c491a5417888c6b7deb6dc7925bc1a11f6215dd137",
+    tags: [], dependencies: [], import_settings: (kind: "generic"),
+)

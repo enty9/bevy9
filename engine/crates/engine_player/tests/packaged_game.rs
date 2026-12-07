@@ -122,6 +122,135 @@ fn standalone_binary_finds_sibling_package_from_an_unrelated_working_directory()
 }
 
 #[test]
+fn partition_streams_across_a_boundary_and_back_from_pak() {
+    use bevy::prelude::{ButtonInput, ChildOf, KeyCode};
+    use engine_core::EntityGuidMap;
+
+    let dir = package("sandbox_3d");
+    let (mut manifest, _) = engine_core::ProjectManifest::load_from_dir(dir.path()).unwrap();
+    manifest.project.startup_scene = "scenes/streaming.level.ron".into();
+    manifest.defaults.world_partition.enabled = true;
+    manifest.save_to_file(dir.path().join("project.toml")).unwrap();
+    let mut app = engine_player::build_game(dir.path(), true, None).unwrap();
+    app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(1.0 / 60.0)));
+    let guid = |id| EntityGuid::parse_str(&format!("ed000000-0000-4000-8000-{id:012}")).unwrap();
+    let probe = app.world().resource::<EntityGuidMap>().get_entity(guid(1)).unwrap();
+    let mut previous_west = None;
+    for (key, expected) in [(None, 10), (Some(KeyCode::KeyD), 20), (Some(KeyCode::KeyA), 10)] {
+        let mut keys = ButtonInput::default();
+        if let Some(key) = key { keys.press(key); }
+        app.insert_resource(keys);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            app.update();
+            let guids = app.world().resource::<EntityGuidMap>();
+            if let Some(entity) = guids.get_entity(guid(expected)) {
+                assert_eq!(guids.get_entity(guid(1)), Some(probe));
+                assert_eq!(app.world().resource::<ActiveScene>().name, "World Partition");
+                if expected == 10 {
+                    assert!(!guids.contains_guid(guid(20)));
+                    let cube = guids.get_entity(guid(11)).unwrap();
+                    assert_eq!(app.world().get::<ChildOf>(cube).unwrap().parent(), entity);
+                    assert_ne!(previous_west, Some(entity));
+                    previous_west = Some(entity);
+                } else {
+                    assert!(!guids.contains_guid(guid(10)) && !guids.contains_guid(guid(11)));
+                }
+                break;
+            }
+            assert!(Instant::now() < deadline, "cell {expected} did not stream with input {key:?}");
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+}
+
+#[test]
+fn floating_origin_shifts_and_streams_far_beacon_from_pak() {
+    use bevy::prelude::{ButtonInput, KeyCode, Transform};
+    use engine_core::EntityGuidMap;
+    use engine_world::{FloatingOriginState, WorldOrigin};
+
+    let dir = package("sandbox_3d");
+    let (mut manifest, _) = engine_core::ProjectManifest::load_from_dir(dir.path()).unwrap();
+    manifest.project.startup_scene = "scenes/floating_origin.level.ron".into();
+    manifest.defaults.world_partition.enabled = true;
+    manifest.save_to_file(dir.path().join("project.toml")).unwrap();
+    let mut app = engine_player::build_game(dir.path(), true, None).unwrap();
+    app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+        Duration::from_secs_f64(1.0 / 60.0),
+    ));
+
+    let guid = |id| EntityGuid::parse_str(&format!("ed000000-0000-4000-8000-{id:012}")).unwrap();
+    let traveler = app
+        .world()
+        .resource::<EntityGuidMap>()
+        .get_entity(guid(21))
+        .unwrap();
+    let pinned = app
+        .world()
+        .resource::<EntityGuidMap>()
+        .get_entity(guid(23))
+        .unwrap();
+    let pinned_start = app.world().get::<Transform>(pinned).unwrap().translation;
+
+    // Starting cell (0, 0) streams east.level.ron (guid 20).
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        app.update();
+        if app.world().resource::<EntityGuidMap>().contains_guid(guid(20)) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "starting east sphere did not stream");
+        thread::sleep(Duration::from_millis(2));
+    }
+
+    // Hold D until the traveler crosses world X >= 1000 and streams far_beacon.level.ron (guid 30).
+    let mut keys = ButtonInput::default();
+    keys.press(KeyCode::KeyD);
+    app.insert_resource(keys);
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        app.update();
+        let local_x = app.world().get::<Transform>(traveler).unwrap().translation.x;
+        assert!(
+            local_x.abs() <= 12.0,
+            "FloatingOrigin must keep local X bounded near 0, got {local_x}"
+        );
+        // Pinned horizon marker must never shift.
+        assert_eq!(
+            app.world().get::<Transform>(pinned).unwrap().translation,
+            pinned_start
+        );
+
+        let guids = app.world().resource::<EntityGuidMap>();
+        if let Some(beacon) = guids.get_entity(guid(30)) {
+            assert!(!guids.contains_guid(guid(20)), "starting cell should have unloaded");
+            let origin = *app.world().resource::<WorldOrigin>();
+            assert!(
+                origin.shift_count >= 100,
+                "expected >= 100 floating-origin shifts across 1000 units, got {}",
+                origin.shift_count
+            );
+            assert!(origin.offset.x >= 992.0 && origin.offset.x <= 1016.0);
+            let beacon_local = app.world().get::<Transform>(beacon).unwrap().translation;
+            let beacon_world = origin.to_world(beacon_local);
+            assert!(
+                (beacon_world.x - 1002.0).abs() < 1e-4 && (beacon_world.y - 1.5).abs() < 1e-4,
+                "far beacon must stream at exact world (1002.0, 1.5, 0.0), got {beacon_world:?}"
+            );
+            let state = *app.world().get::<FloatingOriginState>(traveler).unwrap();
+            assert!(state.active);
+            assert_eq!(state.shift_count, origin.shift_count);
+            assert!(state.world_position.x >= 1000.0);
+            break;
+        }
+        assert!(Instant::now() < deadline, "far beacon cell at X=1000 did not stream from pak");
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
 fn packed_navigation_bakes_tile_layer_and_floor_geometry_by_uuid() {
     use bevy::math::Vec3;
     use engine_navigation::{BehaviorTrace, NavMesh, NavSurface, TreeStatus};

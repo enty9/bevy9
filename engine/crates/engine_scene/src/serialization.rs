@@ -13,6 +13,7 @@ use bevy_ecs::{
     archetype::ArchetypeEntity,
     component::Component,
     entity::{Entity, EntityHashMap},
+    event::Event,
     hierarchy::{ChildOf, Children},
     name::Name,
     reflect::{AppTypeRegistry, ReflectComponent},
@@ -21,7 +22,7 @@ use bevy_ecs::{
 };
 use bevy_reflect::{
     serde::{ReflectSerializer, TypedReflectDeserializer},
-    PartialReflect, TypeRegistry,
+    FromReflect, PartialReflect, TypeRegistry,
 };
 use bevy_world_serialization::{
     serde::{DynamicWorldSerializer, WorldDeserializer},
@@ -45,6 +46,15 @@ use crate::{
 
 /// Supported `.level.ron` file format version.
 pub const CURRENT_LEVEL_VERSION: u32 = 1;
+
+/// A live entity owned by an additive level. Visible in the scene tree but never
+/// flattened into its host's `.level.ron` or pre-PIE snapshot.
+#[derive(Component)]
+pub struct SublevelMember;
+
+/// Fired after the persistent level and its loaded sublevels have been cleared.
+#[derive(Event)]
+pub struct SceneCleared;
 
 /// Metadata stored alongside the serialized world inside a `.level.ron` file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -152,6 +162,7 @@ pub fn clear_scene_entities(world: &mut World) {
             world.despawn(entity);
         }
     }
+    world.trigger(SceneCleared);
 }
 
 /// Creates a brand new empty scene, clearing existing [`SceneEntity`] instances and updating [`ActiveScene`].
@@ -180,7 +191,10 @@ pub fn save_level_to_string(world: &World, metadata: &LevelMetadata) -> Result<S
         .iter()
         .flat_map(|archetype| archetype.entities())
         .map(ArchetypeEntity::id)
-        .filter(|&entity| world.entity(entity).contains::<SceneEntity>())
+        .filter(|&entity| {
+            world.get::<SceneEntity>(entity).is_some()
+                && world.get::<SublevelMember>(entity).is_none()
+        })
         .collect();
     scene_entities.sort_by_key(|&entity| (world.get::<EntityGuid>(entity).copied(), entity));
 
@@ -236,6 +250,20 @@ pub fn save_level_to_file(
 
 /// Deserializes a `.level.ron` string and replaces the current scene in `world`.
 pub fn load_level_from_str(world: &mut World, ron_str: &str) -> Result<LevelMetadata, SceneError> {
+    let (metadata, scene) = parse_level(world, ron_str)?;
+    clear_scene_entities(world);
+    spawn_level(world, &scene)?;
+    world.insert_resource(metadata.world_mode);
+    world.insert_resource(ActiveScene {
+        path: None,
+        name: metadata.name.clone(),
+        world_mode: metadata.world_mode,
+        dirty: false,
+    });
+    Ok(metadata)
+}
+
+fn parse_level(world: &World, ron_str: &str) -> Result<(LevelMetadata, DynamicWorld), SceneError> {
     let type_registry = world.resource::<AppTypeRegistry>().clone();
     let asset_server = world.get_resource::<AssetServer>().cloned();
 
@@ -273,29 +301,98 @@ pub fn load_level_from_str(world: &mut World, ron_str: &str) -> Result<LevelMeta
         world_mode,
     };
 
-    clear_scene_entities(world);
+    Ok((metadata, parsed.dynamic_world))
+}
 
+fn spawn_level(world: &mut World, scene: &DynamicWorld) -> Result<Vec<Entity>, SceneError> {
     let mut entity_map = EntityHashMap::default();
-    {
-        let registry_guard = type_registry.read();
-        parsed
-            .dynamic_world
-            .write_to_world_with(world, &mut entity_map, &registry_guard)?;
+    if let Err(err) = scene.write_to_world(world, &mut entity_map) {
+        for &entity in entity_map.values() {
+            if world.get_entity(entity).is_ok() {
+                world.despawn(entity);
+            }
+        }
+        return Err(err.into());
     }
 
-    let spawned_entities: Vec<Entity> = entity_map.values().copied().collect();
+    // The Bevy mapper can also contain reserved IDs for external references.
+    let spawned_entities: Vec<Entity> = scene
+        .entities
+        .iter()
+        .map(|e| entity_map[&e.entity])
+        .collect();
     restore_hierarchy_children(world, &spawned_entities);
     ensure_scene_guids(world, &spawned_entities);
 
-    world.insert_resource(metadata.world_mode);
-    world.insert_resource(ActiveScene {
-        path: None,
-        name: metadata.name.clone(),
-        world_mode: metadata.world_mode,
-        dirty: false,
-    });
+    Ok(spawned_entities)
+}
 
-    Ok(metadata)
+/// Instantiates a self-contained `.level.ron` alongside the persistent level,
+/// without replacing world resources, active scene metadata, or existing GUIDs.
+/// Coordinates are authored in world space. Returns all entities owned by the caller.
+pub fn spawn_sublevel(world: &mut World, ron_str: &str) -> Result<Vec<Entity>, SceneError> {
+    let (_, scene) = parse_level(world, ron_str)?;
+    let invalid = |msg: &str| SceneError::InvalidMetadata(format!("sublevel: {msg}"));
+    if !scene.resources.is_empty() {
+        return Err(invalid("world resources are not allowed"));
+    }
+    let existing = world.get_resource::<EntityGuidMap>();
+    let mut guids = HashSet::new();
+    let mut parents = HashMap::new();
+    for entity in &scene.entities {
+        let mut parent = None;
+        let mut has_guid = false;
+        for component in &entity.components {
+            if component.represents::<EntityGuid>() {
+                has_guid = true;
+                let guid = EntityGuid::from_reflect(&**component)
+                    .ok_or_else(|| invalid("invalid GUID"))?;
+                if !guids.insert(guid) || existing.is_some_and(|map| map.contains_guid(guid)) {
+                    return Err(SceneError::InvalidMetadata(format!(
+                        "duplicate sublevel entity GUID {guid}"
+                    )));
+                }
+            } else if component.represents::<ChildOf>() {
+                parent = Some(
+                    ChildOf::from_reflect(&**component)
+                        .ok_or_else(|| invalid("invalid parent"))?
+                        .parent(),
+                );
+            }
+        }
+        if !has_guid {
+            return Err(invalid("missing persistent EntityGuid"));
+        }
+        if parents.insert(entity.entity, parent).is_some() {
+            return Err(invalid("duplicate entity"));
+        }
+    }
+    // Validate before firing any entity or relationship hooks in the live world.
+    let mut checked = HashSet::new();
+    for &start in parents.keys() {
+        let mut path = HashSet::new();
+        let mut node = start;
+        while !checked.contains(&node) {
+            if !path.insert(node) {
+                return Err(invalid("cyclic hierarchy"));
+            }
+            let Some(&parent) = parents.get(&node) else {
+                return Err(invalid("parent outside sublevel"));
+            };
+            let Some(parent) = parent else {
+                break;
+            };
+            node = parent;
+        }
+        checked.extend(path);
+    }
+    let entities = spawn_level(world, &scene)?;
+    for &entity in &entities {
+        world
+            .entity_mut(entity)
+            .insert((SceneEntity, SublevelMember));
+    }
+    Ok(entities)
 }
 
 /// Reads and loads a `.level.ron` file from `path` into `world`.

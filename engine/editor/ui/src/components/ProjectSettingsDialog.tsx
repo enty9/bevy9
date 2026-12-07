@@ -54,6 +54,7 @@ export function ProjectSettingsDialog({ project, mappings, onClose, onSaved }: P
       physics: { memberships: parseInt(text("memberships"), 16), filter: parseInt(text("filter"), 16) },
       audio: { ...initial.audio, backend },
       navigation: { enabled: data.has("navigation.enabled") },
+      world_partition: { enabled: data.has("world_partition.enabled") },
       vfx: {
         enabled: data.get("vfx.enabled") === "on",
         lighting_2d: data.get("vfx.lighting_2d") === "on",
@@ -116,6 +117,11 @@ export function ProjectSettingsDialog({ project, mappings, onClose, onSaved }: P
           <label className="checkbox-row">
             <input type="checkbox" name="navigation.enabled" defaultChecked={initial.navigation?.enabled ?? false} />
             Enable navigation surfaces (2D / 3D)
+          </label>
+          <h3>World Partition</h3>
+          <label className="checkbox-row">
+            <input type="checkbox" name="world_partition.enabled" defaultChecked={initial.world_partition?.enabled ?? false} />
+            Stream world partition cells and apply floating origin during gameplay
           </label>
           <h3>Default physics layers</h3>
           <p className="muted">32-bit masks in hexadecimal (FFFFFFFF = all layers). Used by colliders without explicit layers.</p>

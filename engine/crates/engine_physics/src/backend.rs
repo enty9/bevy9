@@ -214,6 +214,140 @@ macro_rules! backend {
                 ))
             }
 
+            /// Reads the most recently simulated world-space translation of `entity`, if tracked.
+            pub fn body_translation(&self, entity: Entity) -> Option<$vec> {
+                Some(from_vector(
+                    *self
+                        .bodies
+                        .get(self.entries.get(&entity)?.handle)?
+                        .translation(),
+                ))
+            }
+
+            /// Applies the live simulated Rapier pose of `entity` onto `world_transform` if the
+            /// body is dynamic/kinematic and its ECS `local` transform has not been externally
+            /// modified since the last physics sync.
+            pub fn authoritative_world_transform(
+                &self,
+                entity: Entity,
+                local: &Transform,
+                world_transform: Transform,
+            ) -> Option<Transform> {
+                let entry = self.entries.get(&entity)?;
+                if entry.body.kind == BodyKind::Static || *local != entry.last_local {
+                    return None;
+                }
+                let rigid = self.bodies.get(entry.handle)?;
+                Some(apply_pose(*rigid.position(), world_transform))
+            }
+
+            /// Returns whether a tracked rigid body is currently sleeping.
+            pub fn is_sleeping(&self, entity: Entity) -> Option<bool> {
+                Some(
+                    self.bodies
+                        .get(self.entries.get(&entity)?.handle)?
+                        .is_sleeping(),
+                )
+            }
+
+            /// Translates every tracked body, collider, and interpolation pose by `shift`
+            /// without waking bodies during the shift or breaking contact, velocity, joint,
+            /// or render interpolation continuity.
+            pub fn shift_origin(&mut self, shift: $vec) {
+                self.shift_origin_filtered(shift, |_| true);
+            }
+
+            /// Translates tracked bodies accepted by `should_shift` by `shift`, preserving
+            /// velocities, joints, contacts, and render interpolation continuity.
+            pub fn shift_origin_filtered(
+                &mut self,
+                shift: $vec,
+                should_shift: impl FnMut(Entity) -> bool,
+            ) {
+                self.shift_origin_with_transform_shift(shift, shift_to_vec3(shift), should_shift);
+            }
+
+            /// Translates tracked bodies accepted by `should_shift` by `shift` in simulation
+            /// space while applying `transform_shift` (all 3 axes) to cached ECS transform poses.
+            ///
+            /// Keeps 2D bodies synchronized with 3D `Transform` shifts in `Hybrid` worlds where
+            /// Z may shift even though Rapier 2D operates strictly in XY.
+            pub fn shift_origin_with_transform_shift(
+                &mut self,
+                shift: $vec,
+                transform_shift: Vec3,
+                mut should_shift: impl FnMut(Entity) -> bool,
+            ) {
+                if !shift.is_finite() || !transform_shift.is_finite() {
+                    return;
+                }
+                let move_rapier = shift != <$vec>::ZERO;
+                let move_transform = transform_shift != Vec3::ZERO;
+                if !move_rapier && !move_transform {
+                    return;
+                }
+                let rapier_shift = vector(shift);
+                let affine_shift = bevy_math::Vec3A::from(transform_shift);
+                let mut shifted_rapier = false;
+                for (&entity, entry) in &mut self.entries {
+                    if !should_shift(entity) {
+                        continue;
+                    }
+                    if move_rapier {
+                        shifted_rapier = true;
+                        if let Some(rigid) = self.bodies.get_mut(entry.handle) {
+                            let mut pos = *rigid.position();
+                            pos.translation.vector += rapier_shift;
+                            rigid.set_position(pos, false);
+                        }
+                        entry.previous.translation.vector += rapier_shift;
+                        entry.current.translation.vector += rapier_shift;
+                        entry.last_target.translation.vector += rapier_shift;
+                    }
+                    if move_transform {
+                        match &mut entry.last_parent {
+                            None => {
+                                entry.last_local.translation += transform_shift;
+                            }
+                            Some(parent_global) => {
+                                let mut affine = parent_global.affine();
+                                affine.translation += affine_shift;
+                                *parent_global = GlobalTransform::from(affine);
+                            }
+                        }
+                    }
+                }
+                if shifted_rapier {
+                    self.bodies
+                        .propagate_modified_body_positions_to_colliders(&mut self.colliders);
+                    self.preview_bvh = Some(self.build_query_bvh());
+                    self.query_needs_rebuild = true;
+                }
+            }
+
+            /// Synchronizes cached local and parent transforms for an `OriginPinned` child body
+            /// whose non-pinned parent shifted by `parent_shift` while the child's local
+            /// translation was counter-shifted by `local_delta`.
+            pub fn sync_pinned_child_shift(
+                &mut self,
+                entity: Entity,
+                local_delta: Vec3,
+                parent_shift: Vec3,
+            ) {
+                if let Some(entry) = self.entries.get_mut(&entity) {
+                    if local_delta.is_finite() {
+                        entry.last_local.translation += local_delta;
+                    }
+                    if parent_shift.is_finite()
+                        && let Some(parent_global) = &mut entry.last_parent
+                    {
+                        let mut affine = parent_global.affine();
+                        affine.translation += bevy_math::Vec3A::from(parent_shift);
+                        *parent_global = GlobalTransform::from(affine);
+                    }
+                }
+            }
+
             /// Applies a world-space impulse to a dynamic body. Returns false if it does not exist.
             pub fn apply_impulse(&mut self, entity: Entity, impulse: $vec) -> bool {
                 if !impulse.is_finite() {
@@ -742,6 +876,16 @@ macro_rules! backend {
             }
         }
 
+        fn passive_selected_collider_color(color: Color) -> Color {
+            let srgba = color.to_srgba();
+            Color::srgba(
+                srgba.red * 0.78,
+                srgba.green * 0.78,
+                srgba.blue * 0.78,
+                srgba.alpha * 0.40,
+            )
+        }
+
         struct Lines<'a, 'w, 's> {
             gizmos: &'a mut Gizmos<'w, 's, PhysicsGizmos>,
             bodies: &'a RigidBodySet,
@@ -765,7 +909,12 @@ macro_rules! backend {
             ) {
                 let resolved = match object {
                     DebugRenderObject::Collider(_, collider) => {
-                        collider_debug_color(self.bodies, collider)
+                        let base = collider_debug_color(self.bodies, collider);
+                        if self.selected.is_some() {
+                            passive_selected_collider_color(base)
+                        } else {
+                            base
+                        }
                     }
                     DebugRenderObject::ImpulseJoint(..) | DebugRenderObject::MultibodyJoint(..) => {
                         Color::srgba(0.95, 0.45, 0.95, 0.95)
@@ -827,12 +976,13 @@ macro_rules! backend {
                 if !options.debug && !selected_collider(&selection, collider) {
                     continue;
                 }
-                draw_extra_collider_debug(
-                    &mut gizmos,
-                    collider,
-                    collider_debug_color(bodies, collider),
-                    active_cam_pos,
-                );
+                let base = collider_debug_color(bodies, collider);
+                let color = if options.debug {
+                    base
+                } else {
+                    passive_selected_collider_color(base)
+                };
+                draw_extra_collider_debug(&mut gizmos, collider, color, active_cam_pos);
             }
         }
     };

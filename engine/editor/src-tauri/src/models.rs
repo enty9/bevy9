@@ -580,6 +580,8 @@ pub struct Rect {
     y: i32,
     width: u32,
     height: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    focus: Option<bool>,
 }
 
 fn replace_file(path: &Path, data: &[u8]) -> Result<()> {
@@ -619,6 +621,31 @@ pub fn model_layout(
 #[tauri::command]
 pub fn hide_model_tabs(models: State<Models>) {
     models.hide_all();
+}
+
+#[tauri::command]
+pub fn focus_editor_window(window: WebviewWindow) {
+    let _ = window.set_focus();
+    #[cfg(target_os = "linux")]
+    if let Ok(handle) = window.window_handle() {
+        let xid = match handle.as_raw() {
+            RawWindowHandle::Xlib(h) => Some(h.window.to_string()),
+            RawWindowHandle::Xcb(h) => Some(h.window.get().to_string()),
+            _ => None,
+        };
+        if let Some(xid) = xid {
+            let _ = thread::Builder::new()
+                .name("focus-editor-x11".into())
+                .spawn(move || {
+                    let _ = Command::new("xdotool")
+                        .args(["windowfocus", &xid])
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status();
+                });
+        }
+    }
 }
 
 #[tauri::command]
@@ -774,6 +801,15 @@ mod tests {
             .collect::<String>();
         let tail = tail_non_empty_lines(&lines, 3);
         assert_eq!(tail, "line 10\nline 11\nline 12");
+
+        let legacy: Rect =
+            serde_json::from_str(r#"{"x":10,"y":20,"width":640,"height":480}"#).unwrap();
+        assert_eq!(legacy.focus, None);
+        let no_focus: Rect =
+            serde_json::from_str(r#"{"x":10,"y":20,"width":640,"height":480,"focus":false}"#)
+                .unwrap();
+        assert_eq!(no_focus.focus, Some(false));
+        assert!(serde_json::to_string(&no_focus).unwrap().contains("\"focus\":false"));
     }
 
     #[cfg(unix)]

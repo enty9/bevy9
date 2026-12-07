@@ -8,6 +8,7 @@ import {
 import {
   clearEngineLogs,
   DEFAULT_ENGINE_STATUS,
+  focusEditorWindow,
   getEngineLogs,
   getEngineStatus,
   isRunningInTauri,
@@ -50,7 +51,10 @@ import type {
   WorldMode,
 } from "./protocol/types";
 import { ConsolePanel } from "./components/ConsolePanel";
-import { ContentBrowserPanel } from "./components/ContentBrowserPanel";
+import {
+  ContentBrowserPanel,
+  type ContentBrowserPanelHandle,
+} from "./components/ContentBrowserPanel";
 import {
   DEFAULT_LAYOUT_STATE,
   DockLayout,
@@ -59,14 +63,43 @@ import {
   type BottomDockTab,
   type DockLayoutState,
 } from "./components/DockLayout";
-import { InspectorPanel } from "./components/InspectorPanel";
-import { OutlinerPanel } from "./components/OutlinerPanel";
+import {
+  InspectorPanel,
+  type InspectorPanelHandle,
+} from "./components/InspectorPanel";
+import {
+  OutlinerPanel,
+  type OutlinerPanelHandle,
+} from "./components/OutlinerPanel";
+import {
+  CreateObjectDialog,
+  type CreateObjectRequest,
+} from "./components/CreateObjectDialog";
+import { VimOverlay } from "./components/VimOverlay";
+import {
+  buildCreatableObjectPath,
+  type CreatableObjectKind,
+} from "./lib/objectNaming";
+import {
+  mapFlyKeyToNavCode,
+  normalizeVimKey,
+  resolveLeaderChord,
+  type EditorPanelId,
+  type ParsedVimCommand,
+  type VimMode,
+} from "./lib/vimMode";
 import { Toolbar } from "./components/Toolbar";
 import { ProjectHub } from "./components/ProjectHub";
 import { ProjectSettingsDialog } from "./components/ProjectSettingsDialog";
 import { BuildExportDialog } from "./components/BuildExportDialog";
 import { TilemapEditor } from "./components/TilemapEditor";
 import { rememberProject } from "./lib/recentProjects";
+import {
+  canSwitchCameraDimension,
+  normalizeWorldMode,
+  resolveProjectDisplayName,
+  resolveProjectWorldMode,
+} from "./lib/projectMode";
 import { ViewportPanel } from "./components/ViewportPanel";
 import { ModelWorkspace } from "./components/ModelWorkspace";
 import { VisualScriptEditor, type VisualScriptTabState } from "./components/VisualScriptEditor";
@@ -192,6 +225,8 @@ export function App() {
   const [tilemapUuid, setTilemapUuid] = useState<string | null>(null);
   const [bootstrapping, setBootstrapping] = useState(isRunningInTauri);
   const [activeProject, setActiveProject] = useState<ProjectSummary | null>(null);
+  const [welcomeProjectName, setWelcomeProjectName] = useState<string | null>(null);
+  const [welcomeWorldMode, setWelcomeWorldMode] = useState<WorldMode | null>(null);
   const [hostStatus, setHostStatus] = useState<EngineHostStatus>(DEFAULT_ENGINE_STATUS);
   const [ipcState, setIpcState] = useState<IpcConnectionState>("disconnected");
   const [layout, setLayout] = useState<DockLayoutState>(() => loadSavedLayout());
@@ -227,6 +262,27 @@ export function App() {
   const [busy, setBusy] = useState(false);
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [nativeDialogOpen, setNativeDialogOpen] = useState(false);
+  const [createObjectRequest, setCreateObjectRequest] = useState<CreateObjectRequest | null>(null);
+  const [outlinerMenuOpen, setOutlinerMenuOpen] = useState(false);
+  const [contentMenuOpen, setContentMenuOpen] = useState(false);
+  const [inspectorMenuOpen, setInspectorMenuOpen] = useState(false);
+
+  // Modal Vim / keyboard-only workflow state.
+  const [vimMode, setVimMode] = useState<VimMode>("normal");
+  const [activePanel, setActivePanel] = useState<EditorPanelId>("viewport");
+  const [vimPendingKeys, setVimPendingKeys] = useState<string[]>([]);
+  const [vimCommandOpen, setVimCommandOpen] = useState(false);
+  const [vimCommandInitial, setVimCommandInitial] = useState("");
+  const [vimHelpOpen, setVimHelpOpen] = useState(false);
+  const [vimStatusMessage, setVimStatusMessage] = useState<string | null>(null);
+  const vimStatusTimerRef = useRef<number | null>(null);
+  const viewportRmbDownRef = useRef(false);
+  const activeFlyNavCodesRef = useRef<Set<string>>(new Set());
+  const zenSnapshotRef = useRef<DockLayoutState | null>(null);
+  const outlinerRef = useRef<OutlinerPanelHandle | null>(null);
+  const contentBrowserRef = useRef<ContentBrowserPanelHandle | null>(null);
+  const inspectorRef = useRef<InspectorPanelHandle | null>(null);
+
   const models = useModelTabs(hostStatus.project_dir, setBannerError);
   const [scriptTabs, setScriptTabs] = useState<VisualScriptTab[]>([]);
   const scriptTabsRef = useRef(scriptTabs);
@@ -410,6 +466,8 @@ export function App() {
         }
       }),
       ipcClient.onWelcome((welcome) => {
+        setWelcomeProjectName(welcome.project_name);
+        setWelcomeWorldMode(welcome.world_mode);
         setSceneName(welcome.scene_name);
         setScenePath(welcome.scene_path);
         setSceneDirty(false);
@@ -1249,6 +1307,8 @@ export function App() {
       setPhysicsDebug(false);
       const next = await startEngineHost(loaded.root_dir);
       setActiveProject(loaded);
+      setWelcomeProjectName(loaded.name);
+      setWelcomeWorldMode(normalizeWorldMode(loaded.default_mode));
       setHostStatus(next);
       rememberProject(loaded);
       setHubOpen(false);
@@ -1373,15 +1433,30 @@ export function App() {
     }
   }, [brpClient, scenePath, sceneName, handleSaveSceneAs]);
 
+  const projectWorldMode = resolveProjectWorldMode(
+    activeProject?.default_mode,
+    welcomeWorldMode,
+  );
+  const isHybridProject = canSwitchCameraDimension(
+    activeProject?.default_mode,
+    welcomeWorldMode,
+  );
+  const projectDisplayName = resolveProjectDisplayName(
+    activeProject?.name,
+    hostStatus.project_name,
+    welcomeProjectName,
+  );
+
   const handleSetCameraMode = useCallback(
-    (mode: ViewportCameraMode) => {
-      if (pieActiveRef.current) {
-        return;
+    (mode: ViewportCameraMode): boolean => {
+      if (pieActiveRef.current || !isHybridProject) {
+        return false;
       }
       ipcClient?.setCameraMode(mode);
       setViewportState((prev) => ({ ...prev, camera_mode: mode }));
+      return true;
     },
-    [ipcClient],
+    [ipcClient, isHybridProject],
   );
 
   const handleViewportInput = useCallback(
@@ -1439,7 +1514,11 @@ export function App() {
   );
 
   const handleSpawnPreset = useCallback(
-    async (preset: EntityPresetKind, parentGuid: string | null) => {
+    async (
+      preset: EntityPresetKind,
+      parentGuid: string | null,
+      customName?: string | null,
+    ) => {
       if (!brpClient) {
         return;
       }
@@ -1448,6 +1527,7 @@ export function App() {
         const res = await brpClient.spawnPreset({
           preset,
           parent_guid: parentGuid,
+          name: customName ?? null,
         });
         setSelection([res.guid]);
         ipcClient?.selectEntities([res.guid]);
@@ -1722,9 +1802,628 @@ export function App() {
     }
   }, [brpClient]);
 
+  const flashVimStatus = useCallback((message: string) => {
+    setVimStatusMessage(message);
+    if (vimStatusTimerRef.current !== null) {
+      window.clearTimeout(vimStatusTimerRef.current);
+    }
+    vimStatusTimerRef.current = window.setTimeout(() => {
+      vimStatusTimerRef.current = null;
+      setVimStatusMessage(null);
+    }, 2600);
+  }, []);
+
   useEffect(() => {
+    return () => {
+      if (vimStatusTimerRef.current !== null) {
+        window.clearTimeout(vimStatusTimerRef.current);
+      }
+    };
+  }, []);
+
+  const modelOccluded =
+    nativeDialogOpen ||
+    projectDialog !== null ||
+    createObjectRequest !== null ||
+    vimCommandOpen ||
+    vimHelpOpen ||
+    outlinerMenuOpen ||
+    contentMenuOpen ||
+    inspectorMenuOpen ||
+    vimPendingKeys.length > 0 ||
+    activeScriptTabId !== null ||
+    activeAudioGraphTabId !== null ||
+    activeVfxTabId !== null;
+
+  // Reclaim native OS/X11 keyboard focus from embedded Blender whenever the user interacts
+  // with any editor panel, button, menu, or text input outside the Blender native slot.
+  useEffect(() => {
+    if (models.tabs.length === 0) return;
+    let lastNonInputFocusAt = 0;
+    const isEditableTarget = (el: HTMLElement) =>
+      el.tagName === "INPUT" ||
+      el.tagName === "TEXTAREA" ||
+      el.tagName === "SELECT" ||
+      el.isContentEditable;
+
+    const onPointerDown = (e: PointerEvent) => {
+      if (!(e.target instanceof HTMLElement)) return;
+      if (e.target.closest(".model-native-slot")) return;
+      if (isEditableTarget(e.target)) {
+        focusEditorWindow();
+        return;
+      }
+      const now = performance.now();
+      if (now - lastNonInputFocusAt >= 60) {
+        lastNonInputFocusAt = now;
+        focusEditorWindow();
+      }
+    };
+    const onFocusIn = (e: FocusEvent) => {
+      if (!(e.target instanceof HTMLElement)) return;
+      if (isEditableTarget(e.target)) {
+        focusEditorWindow();
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("focusin", onFocusIn, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("focusin", onFocusIn, true);
+    };
+  }, [models.tabs.length]);
+
+  // Whenever any overlay, dialog, menu, or palette occludes an active Blender tab,
+  // reclaim OS/X11 focus immediately and once more after Blender's layout poll unmaps.
+  useEffect(() => {
+    if (!models.active || !modelOccluded) return;
+    focusEditorWindow();
+    const timer = window.setTimeout(() => {
+      focusEditorWindow();
+    }, 45);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [models.active, modelOccluded]);
+
+  const releaseAllFlyNavKeys = useCallback(() => {
+    if (activeFlyNavCodesRef.current.size === 0) return;
+    const codes = Array.from(activeFlyNavCodesRef.current);
+    activeFlyNavCodesRef.current.clear();
+    const noMods = { shift: false, ctrl: false, alt: false, meta: false };
+    for (const code of codes) {
+      handleViewportInput({ kind: "key", code, pressed: false, modifiers: noMods });
+    }
+  }, [handleViewportInput]);
+
+  const enterFlyMode = useCallback(() => {
+    if (pieActiveRef.current) return;
+    models.setActive(null);
+    models.hideAll();
+    setActiveScriptTabId(null);
+    setActiveAudioGraphTabId(null);
+    setActiveVfxTabId(null);
+    setVimPendingKeys([]);
+    setActivePanel("viewport");
+    setVimMode("fly");
+    setViewportFocusToken((n) => n + 1);
+    flashVimStatus("FLY mode — WASD/QE move · HJKL/Arrows look · Esc Normal");
+  }, [models.setActive, models.hideAll, flashVimStatus]);
+
+  const exitFlyMode = useCallback(() => {
+    releaseAllFlyNavKeys();
+    setVimMode("normal");
+    setVimPendingKeys([]);
+  }, [releaseAllFlyNavKeys]);
+
+  const openVimCommand = useCallback(
+    (initialText = "") => {
+      releaseAllFlyNavKeys();
+      focusEditorWindow();
+      setVimPendingKeys([]);
+      setVimMode("command");
+      setVimCommandInitial(initialText);
+      setVimCommandOpen(true);
+    },
+    [releaseAllFlyNavKeys],
+  );
+
+  const closeVimCommand = useCallback(() => {
+    setVimCommandOpen(false);
+    setVimMode("normal");
+    setVimPendingKeys([]);
+  }, []);
+
+  const openCreateObjectDialog = useCallback(
+    (kind: CreatableObjectKind, folderOverride?: string, initialName?: string) => {
+      releaseAllFlyNavKeys();
+      focusEditorWindow();
+      setVimPendingKeys([]);
+      setVimMode("normal");
+      if (kind === "model" && (!isRunningInTauri() || !hostStatus.project_dir)) {
+        setBannerError("New Model requires the desktop editor with an active project.");
+        return;
+      }
+      if (kind !== "model" && !brpClient) {
+        setBannerError("Start a project first to create assets.");
+        return;
+      }
+      setCreateObjectRequest({
+        kind,
+        folder: folderOverride ?? activeAssetFolder,
+        initialName,
+      });
+    },
+    [releaseAllFlyNavKeys, hostStatus.project_dir, brpClient, activeAssetFolder],
+  );
+
+  const handleSubmitCreateObject = useCallback(
+    async (kind: CreatableObjectKind, relativePath: string) => {
+      switch (kind) {
+        case "model": {
+          await createModel(relativePath);
+          setCreateObjectRequest(null);
+          flashVimStatus(`Created model assets/${relativePath}`);
+          return;
+        }
+        case "vfx": {
+          handleCreateVfx(relativePath);
+          setCreateObjectRequest(null);
+          flashVimStatus(`Created VFX assets/${relativePath}`);
+          return;
+        }
+        case "audio_graph": {
+          handleCreateAudioGraph(relativePath);
+          setCreateObjectRequest(null);
+          flashVimStatus(`Created Audio Graph assets/${relativePath}`);
+          return;
+        }
+        case "visual_script": {
+          handleCreateVisualScript(relativePath);
+          setCreateObjectRequest(null);
+          flashVimStatus(`Created Visual Script assets/${relativePath}`);
+          return;
+        }
+        case "folder": {
+          if (!brpClient) {
+            throw new Error("Start a project first");
+          }
+          await brpClient.createAssetFolder(relativePath);
+          await refreshAssets();
+          setCreateObjectRequest(null);
+          flashVimStatus(`Created folder assets/${relativePath}`);
+          return;
+        }
+      }
+    },
+    [
+      createModel,
+      handleCreateVfx,
+      handleCreateAudioGraph,
+      handleCreateVisualScript,
+      brpClient,
+      refreshAssets,
+      flashVimStatus,
+    ],
+  );
+
+  const handleDirectNamedCreate = useCallback(
+    async (kind: CreatableObjectKind, rawName?: string) => {
+      if (!rawName || !rawName.trim()) {
+        openCreateObjectDialog(kind);
+        return;
+      }
+      const built = buildCreatableObjectPath(kind, rawName, activeAssetFolder);
+      if (!built.ok) {
+        openCreateObjectDialog(kind, activeAssetFolder, rawName);
+        return;
+      }
+      try {
+        await handleSubmitCreateObject(kind, built.relativePath);
+      } catch (err) {
+        setBannerError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [activeAssetFolder, openCreateObjectDialog, handleSubmitCreateObject],
+  );
+
+  const focusPanel = useCallback(
+    (panel: EditorPanelId) => {
+      if (panel !== "viewport" && document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+      setActivePanel(panel);
+      if (panel === "outliner" && layout.leftCollapsed) {
+        updateLayout({ ...layout, leftCollapsed: false });
+      } else if (panel === "inspector" && layout.rightCollapsed) {
+        updateLayout({ ...layout, rightCollapsed: false });
+      } else if (panel === "content" || panel === "console" || panel === "profiler") {
+        setActiveBottomTab(panel);
+        if (layout.bottomCollapsed) {
+          updateLayout({ ...layout, bottomCollapsed: false });
+        }
+      } else if (panel === "viewport") {
+        setViewportFocusToken((n) => n + 1);
+      }
+      flashVimStatus(`Panel: ${panel}`);
+    },
+    [layout, flashVimStatus],
+  );
+
+  const toggleZenLayout = useCallback(() => {
+    const allCollapsed =
+      layout.leftCollapsed && layout.rightCollapsed && layout.bottomCollapsed;
+    if (allCollapsed && zenSnapshotRef.current) {
+      updateLayout(zenSnapshotRef.current);
+      zenSnapshotRef.current = null;
+      flashVimStatus("Restored workspace panels");
+    } else if (allCollapsed) {
+      updateLayout(DEFAULT_LAYOUT_STATE);
+      flashVimStatus("Restored default panels");
+    } else {
+      zenSnapshotRef.current = layout;
+      updateLayout({
+        ...layout,
+        leftCollapsed: true,
+        rightCollapsed: true,
+        bottomCollapsed: true,
+      });
+      setActivePanel("viewport");
+      flashVimStatus("Zen layout — Space z to restore");
+    }
+  }, [layout, flashVimStatus]);
+
+  const handleFocusCamera = useCallback(
+    async (explicitGuid?: string) => {
+      if (!brpClient) return;
+      try {
+        const guid = explicitGuid ?? selection[0];
+        await brpClient.focusCamera(guid ? { guid } : {});
+        const node = guid ? findNodeByGuid(hierarchy, guid) : null;
+        flashVimStatus(node ? `Focused camera on ${node.name}` : "Focused camera on scene origin");
+      } catch (err) {
+        setBannerError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [brpClient, selection, hierarchy, flashVimStatus],
+  );
+
+  const cycleWorkspaceTab = useCallback(
+    (delta: 1 | -1) => {
+      type TabEntry =
+        | { kind: "viewport" }
+        | { kind: "model"; token: string }
+        | { kind: "script"; id: string }
+        | { kind: "audio"; id: string }
+        | { kind: "vfx"; id: string };
+      const entries: TabEntry[] = [
+        { kind: "viewport" },
+        ...models.tabs.map((t): TabEntry => ({ kind: "model", token: t.token })),
+        ...scriptTabs.map((t): TabEntry => ({ kind: "script", id: t.id })),
+        ...audioGraphTabs.map((t): TabEntry => ({ kind: "audio", id: t.id })),
+        ...vfxTabs.map((t): TabEntry => ({ kind: "vfx", id: t.id })),
+      ];
+      if (entries.length <= 1) return;
+      const currentIdx = activeScriptTabId
+        ? entries.findIndex((e) => e.kind === "script" && e.id === activeScriptTabId)
+        : activeAudioGraphTabId
+          ? entries.findIndex((e) => e.kind === "audio" && e.id === activeAudioGraphTabId)
+          : activeVfxTabId
+            ? entries.findIndex((e) => e.kind === "vfx" && e.id === activeVfxTabId)
+            : models.active
+              ? entries.findIndex((e) => e.kind === "model" && e.token === models.active)
+              : 0;
+      const next = entries[(Math.max(0, currentIdx) + delta + entries.length) % entries.length];
+      if (next.kind === "viewport") {
+        models.setActive(null);
+        models.hideAll();
+        setActiveScriptTabId(null);
+        setActiveAudioGraphTabId(null);
+        setActiveVfxTabId(null);
+      } else if (next.kind === "model") {
+        setActiveScriptTabId(null);
+        setActiveAudioGraphTabId(null);
+        setActiveVfxTabId(null);
+        models.setActive(next.token);
+      } else if (next.kind === "script") {
+        handleSelectScriptTab(next.id);
+      } else if (next.kind === "audio") {
+        handleSelectAudioGraphTab(next.id);
+      } else {
+        handleSelectVfxTab(next.id);
+      }
+    },
+    [
+      models.tabs,
+      models.active,
+      models.setActive,
+      models.hideAll,
+      scriptTabs,
+      audioGraphTabs,
+      vfxTabs,
+      activeScriptTabId,
+      activeAudioGraphTabId,
+      activeVfxTabId,
+      handleSelectScriptTab,
+      handleSelectAudioGraphTab,
+      handleSelectVfxTab,
+    ],
+  );
+
+  const closeActiveWorkspaceTab = useCallback(() => {
+    if (activeScriptTabId) {
+      handleCloseScriptTab(activeScriptTabId);
+      flashVimStatus("Closed visual script tab");
+    } else if (activeAudioGraphTabId) {
+      handleCloseAudioGraphTab(activeAudioGraphTabId);
+      flashVimStatus("Closed audio graph tab");
+    } else if (activeVfxTabId) {
+      handleCloseVfxTab(activeVfxTabId);
+      flashVimStatus("Closed VFX tab");
+    } else if (models.active) {
+      void models.close(models.active);
+      flashVimStatus("Closed Blender model tab");
+    }
+  }, [
+    activeScriptTabId,
+    activeAudioGraphTabId,
+    activeVfxTabId,
+    models.active,
+    models.close,
+    handleCloseScriptTab,
+    handleCloseAudioGraphTab,
+    handleCloseVfxTab,
+    flashVimStatus,
+  ]);
+
+  const executeVimCommand = useCallback(
+    (command: ParsedVimCommand) => {
+      setVimPendingKeys([]);
+      switch (command.kind) {
+        case "create_model":
+          void handleDirectNamedCreate("model", command.name);
+          break;
+        case "create_vfx":
+          void handleDirectNamedCreate("vfx", command.name);
+          break;
+        case "create_audio":
+          void handleDirectNamedCreate("audio_graph", command.name);
+          break;
+        case "create_script":
+          void handleDirectNamedCreate("visual_script", command.name);
+          break;
+        case "create_folder":
+          void handleDirectNamedCreate("folder", command.name);
+          break;
+        case "create_tilemap":
+          if (brpClient && !pieActiveRef.current) {
+            setTilemapUuid(null);
+            setProjectDialog("tilemap");
+          }
+          break;
+        case "spawn_preset":
+          void handleSpawnPreset(command.preset, null, command.name ?? null);
+          flashVimStatus(`Spawned ${command.name ?? command.preset}`);
+          break;
+        case "rename_entity": {
+          const target = selection.length > 0 ? findNodeByGuid(hierarchy, selection[0]) : null;
+          if (!target) {
+            flashVimStatus("No entity selected to rename");
+            break;
+          }
+          if (command.name) {
+            void handleRenameEntity(target, command.name);
+            flashVimStatus(`Renamed to ${command.name}`);
+          } else {
+            focusPanel("outliner");
+            outlinerRef.current?.startRenameSelected();
+          }
+          break;
+        }
+        case "delete_selected": {
+          const target = selection.length > 0 ? findNodeByGuid(hierarchy, selection[0]) : null;
+          if (target && !pieActiveRef.current) {
+            void handleDeleteEntity(target);
+            flashVimStatus(`Deleted ${target.name}`);
+          }
+          break;
+        }
+        case "toggle_visibility": {
+          const target = selection.length > 0 ? findNodeByGuid(hierarchy, selection[0]) : null;
+          if (target) {
+            void handleToggleVisibility(target);
+          }
+          break;
+        }
+        case "focus_camera":
+          void handleFocusCamera();
+          break;
+        case "enter_fly":
+          enterFlyMode();
+          break;
+        case "save_scene":
+          void handleSaveScene();
+          flashVimStatus("Saved scene");
+          break;
+        case "save_scene_as":
+          void handleSaveSceneAs();
+          break;
+        case "undo":
+          void handleUndo();
+          flashVimStatus("Undo");
+          break;
+        case "redo":
+          void handleRedo();
+          flashVimStatus("Redo");
+          break;
+        case "pie_play":
+          if (pieState.state !== "editing") {
+            void handlePieStop();
+          } else {
+            void handlePiePlay();
+          }
+          break;
+        case "pie_pause":
+          if (pieState.state === "playing") void handlePiePause();
+          break;
+        case "pie_stop":
+          if (pieState.state !== "editing") void handlePieStop();
+          break;
+        case "pie_step":
+          void handlePieStep();
+          break;
+        case "camera_mode":
+          if (handleSetCameraMode(command.mode)) {
+            flashVimStatus(`Camera mode: ${command.mode.toUpperCase()}`);
+          } else if (!pieActiveRef.current) {
+            flashVimStatus("2D/3D switching is only available in Hybrid projects");
+          }
+          break;
+        case "gizmo_mode":
+          handleChangeGizmoState({ ...gizmoState, mode: command.mode });
+          flashVimStatus(`Gizmo: ${command.mode}`);
+          break;
+        case "toggle_gizmo_space": {
+          const nextSpace = gizmoState.space === "world" ? "local" : "world";
+          handleChangeGizmoState({ ...gizmoState, space: nextSpace });
+          flashVimStatus(`Gizmo space: ${nextSpace}`);
+          break;
+        }
+        case "toggle_gizmo_snap":
+          handleChangeGizmoState({
+            ...gizmoState,
+            snap: { ...gizmoState.snap, enabled: !gizmoState.snap.enabled },
+          });
+          flashVimStatus(`Gizmo snap: ${!gizmoState.snap.enabled ? "ON" : "OFF"}`);
+          break;
+        case "toggle_colliders":
+          if (brpClient) {
+            void brpClient
+              .call<{ enabled: boolean }>("engine.physics.debug", { enabled: !physicsDebug })
+              .then((res) => {
+                setPhysicsDebug(res.enabled);
+                flashVimStatus(`Physics colliders: ${res.enabled ? "ON" : "OFF"}`);
+              })
+              .catch((err) => setBannerError(err instanceof Error ? err.message : String(err)));
+          }
+          break;
+        case "focus_panel":
+          focusPanel(command.panel);
+          break;
+        case "toggle_zen":
+          toggleZenLayout();
+          break;
+        case "tab_viewport":
+          models.setActive(null);
+          models.hideAll();
+          setActiveScriptTabId(null);
+          setActiveAudioGraphTabId(null);
+          setActiveVfxTabId(null);
+          setActivePanel("viewport");
+          break;
+        case "tab_next":
+          cycleWorkspaceTab(1);
+          break;
+        case "tab_prev":
+          cycleWorkspaceTab(-1);
+          break;
+        case "tab_close":
+          closeActiveWorkspaceTab();
+          break;
+        case "open_add_menu":
+          focusPanel("outliner");
+          outlinerRef.current?.openAddMenu();
+          break;
+        case "open_help":
+          setVimHelpOpen((open) => !open);
+          break;
+        case "unknown":
+          flashVimStatus(`Unknown command: :${command.raw}`);
+          break;
+      }
+    },
+    [
+      handleDirectNamedCreate,
+      brpClient,
+      handleSpawnPreset,
+      flashVimStatus,
+      selection,
+      hierarchy,
+      handleRenameEntity,
+      focusPanel,
+      handleDeleteEntity,
+      handleToggleVisibility,
+      handleFocusCamera,
+      enterFlyMode,
+      handleSaveScene,
+      handleSaveSceneAs,
+      handleUndo,
+      handleRedo,
+      pieState.state,
+      handlePieStop,
+      handlePiePlay,
+      handlePiePause,
+      handlePieStep,
+      handleSetCameraMode,
+      handleChangeGizmoState,
+      gizmoState,
+      physicsDebug,
+      toggleZenLayout,
+      models.setActive,
+      models.hideAll,
+      cycleWorkspaceTab,
+      closeActiveWorkspaceTab,
+    ],
+  );
+
+  // Release synthetic FLY keys cleanly if window loses focus or PIE starts.
+  useEffect(() => {
+    if (pieActive && vimMode === "fly") {
+      exitFlyMode();
+    }
+  }, [pieActive, vimMode, exitFlyMode]);
+
+  useEffect(() => {
+    const onBlur = () => {
+      releaseAllFlyNavKeys();
+      setVimPendingKeys([]);
+    };
+    window.addEventListener("blur", onBlur);
+    return () => window.removeEventListener("blur", onBlur);
+  }, [releaseAllFlyNavKeys]);
+
+  useEffect(() => {
+    const anyModalOpen =
+      hubOpen ||
+      projectDialog !== null ||
+      createObjectRequest !== null ||
+      vimCommandOpen ||
+      vimHelpOpen ||
+      outlinerMenuOpen ||
+      contentMenuOpen ||
+      inspectorMenuOpen;
+
+    function onWindowKeyUp(event: KeyboardEvent) {
+      if (vimMode !== "fly") return;
+      const navCode = mapFlyKeyToNavCode(event.code);
+      if (navCode && activeFlyNavCodesRef.current.has(navCode)) {
+        activeFlyNavCodesRef.current.delete(navCode);
+        handleViewportInput({
+          kind: "key",
+          code: navCode,
+          pressed: false,
+          modifiers: {
+            shift: event.shiftKey,
+            ctrl: event.ctrlKey,
+            alt: event.altKey,
+            meta: event.metaKey,
+          },
+        });
+      }
+    }
+
     function onWindowKeyDown(event: KeyboardEvent) {
-      if (event.defaultPrevented || models.active || hubOpen || projectDialog) return;
+      if (event.defaultPrevented || anyModalOpen) return;
 
       // Escape exits Play-In-Editor immediately from anywhere in the viewport or editor.
       if (
@@ -1752,9 +2451,17 @@ export function App() {
         tag === "SELECT" ||
         target?.isContentEditable === true;
 
+      // In any text input, Escape blurs back to Vim NORMAL mode smoothly.
+      if (isTextInput) {
+        if (event.key === "Escape" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+          target?.blur();
+          setVimPendingKeys([]);
+        }
+        return;
+      }
+
       // PIE transport hotkeys (F5 Play/Resume, Shift+F5 Stop, F6 Pause, F10 Step).
       if (
-        !isTextInput &&
         !busy &&
         !event.ctrlKey &&
         !event.metaKey &&
@@ -1790,15 +2497,14 @@ export function App() {
         }
       }
 
-      if (
+      const inAssetEditorTab =
         activeScriptTabId !== null ||
         activeAudioGraphTabId !== null ||
-        activeVfxTabId !== null
-      ) {
-        return;
-      }
+        activeVfxTabId !== null;
 
       if (
+        !inAssetEditorTab &&
+        !models.active &&
         (event.ctrlKey || event.metaKey) &&
         !event.altKey &&
         !event.shiftKey &&
@@ -1811,12 +2517,15 @@ export function App() {
         return;
       }
 
-      if ((event.ctrlKey || event.metaKey) && !event.altKey && !isTextInput) {
+      if (
+        !inAssetEditorTab &&
+        !models.active &&
+        (event.ctrlKey || event.metaKey) &&
+        !event.altKey
+      ) {
         if (event.code === "KeyZ") {
           event.preventDefault();
-          if (pieActive) {
-            return;
-          }
+          if (pieActive) return;
           if (event.shiftKey) {
             void handleRedo();
           } else {
@@ -1824,48 +2533,388 @@ export function App() {
           }
           return;
         }
-        if (event.code === "KeyY") {
+        if (event.code === "KeyY" || event.code === "KeyR") {
           event.preventDefault();
-          if (pieActive) {
-            return;
-          }
+          if (pieActive) return;
           void handleRedo();
           return;
         }
       }
 
-      if (pieActive && !isTextInput && event.key === "Delete") {
-        event.preventDefault();
+      if (pieActive) {
+        if (event.key === "Delete") {
+          event.preventDefault();
+        }
         return;
       }
 
+      // Never interfere with active RMB+WASD mouse fly in the viewport.
+      if (viewportRmbDownRef.current) {
+        return;
+      }
+
+      // Keyboard-only Vim FLY mode (smooth WASD/QE + HJKL/Arrows look, no mouse needed).
+      if (vimMode === "fly") {
+        const key = normalizeVimKey(event);
+        if (key === "Escape") {
+          event.preventDefault();
+          exitFlyMode();
+          return;
+        }
+        if (key === ":" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+          event.preventDefault();
+          openVimCommand("");
+          return;
+        }
+        if (key === "Space" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+          event.preventDefault();
+          exitFlyMode();
+          setVimPendingKeys(["Space"]);
+          return;
+        }
+        if (key === "?" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+          event.preventDefault();
+          exitFlyMode();
+          setVimHelpOpen(true);
+          return;
+        }
+        if (key === "f" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+          event.preventDefault();
+          if (!event.repeat) void handleFocusCamera();
+          return;
+        }
+        const navCode = mapFlyKeyToNavCode(event.code);
+        if (navCode) {
+          event.preventDefault();
+          if (event.repeat) return;
+          if (
+            navCode !== "NavSpeedUp" &&
+            navCode !== "NavSpeedDown" &&
+            navCode !== "NavReset"
+          ) {
+            activeFlyNavCodesRef.current.add(navCode);
+          }
+          handleViewportInput({
+            kind: "key",
+            code: navCode,
+            pressed: true,
+            modifiers: {
+              shift: event.shiftKey,
+              ctrl: event.ctrlKey,
+              alt: event.altKey,
+              meta: event.metaKey,
+            },
+          });
+        }
+        return;
+      }
+
+      // Ctrl+w window/panel navigation prefix (works from any panel).
+      if (event.ctrlKey && !event.metaKey && !event.altKey && event.code === "KeyW") {
+        event.preventDefault();
+        setVimPendingKeys(["Ctrl+w"]);
+        return;
+      }
+
+      if (event.ctrlKey || event.metaKey || event.altKey) {
+        return;
+      }
+
+      // Ignore standalone modifier key presses.
       if (
-        pieActive ||
-        isTextInput ||
-        tag === "CANVAS" ||
-        event.ctrlKey ||
-        event.metaKey ||
-        event.altKey
+        event.key === "Shift" ||
+        event.key === "Control" ||
+        event.key === "Alt" ||
+        event.key === "Meta"
       ) {
         return;
       }
 
-      const nextMode =
-        event.code === "KeyW"
-          ? "translate"
-          : event.code === "KeyE"
-            ? "rotate"
-            : event.code === "KeyR"
-              ? "scale"
-              : null;
-      if (nextMode) {
+      const key = normalizeVimKey(event);
+
+      // Cancel any pending chord on Escape.
+      if (key === "Escape") {
+        if (vimPendingKeys.length > 0) {
+          event.preventDefault();
+          setVimPendingKeys([]);
+        }
+        return;
+      }
+
+      // Resolve pending multi-key Vim chords.
+      if (vimPendingKeys.length > 0) {
         event.preventDefault();
-        handleChangeGizmoState({ ...gizmoState, mode: nextMode });
+        const lead = vimPendingKeys[0];
+
+        if (lead === "Space") {
+          if (vimPendingKeys.length === 1 && key === "Space") {
+            openVimCommand("");
+            return;
+          }
+          const nextSeq = [...vimPendingKeys.slice(1), key];
+          const resolved = resolveLeaderChord(nextSeq);
+          if (resolved.kind === "matched") {
+            executeVimCommand(resolved.command);
+          } else if (resolved.kind === "prefix") {
+            setVimPendingKeys(["Space", ...nextSeq]);
+          } else {
+            setVimPendingKeys([]);
+            flashVimStatus(`No chord: Space ${nextSeq.join(" ")}`);
+          }
+          return;
+        }
+
+        if (lead === "Ctrl+w") {
+          setVimPendingKeys([]);
+          if (key === "h" || key === "ArrowLeft") focusPanel("outliner");
+          else if (key === "l" || key === "ArrowRight") focusPanel("inspector");
+          else if (key === "k" || key === "ArrowUp") focusPanel("viewport");
+          else if (key === "j" || key === "ArrowDown") focusPanel("content");
+          else if (key === "w") {
+            const order: EditorPanelId[] = ["outliner", "viewport", "inspector", "content"];
+            const next = order[(order.indexOf(activePanel) + 1) % order.length];
+            focusPanel(next);
+          } else if (key === "c") {
+            closeActiveWorkspaceTab();
+          } else if (key === "o") {
+            toggleZenLayout();
+          }
+          return;
+        }
+
+        if (lead === "g") {
+          setVimPendingKeys([]);
+          if (key === "t") {
+            cycleWorkspaceTab(1);
+          } else if (key === "T") {
+            cycleWorkspaceTab(-1);
+          } else if (key === "g") {
+            if (activePanel === "outliner") outlinerRef.current?.selectFirst();
+            else if (activePanel === "content") contentBrowserRef.current?.selectFirst();
+            else if (activePanel === "inspector") inspectorRef.current?.selectFirstField();
+          }
+          return;
+        }
+
+        if (lead === "d") {
+          setVimPendingKeys([]);
+          if (key === "d") {
+            if (activePanel === "outliner") outlinerRef.current?.deleteSelected();
+            else if (activePanel === "content") contentBrowserRef.current?.deleteSelected();
+            else if (activePanel === "viewport") executeVimCommand({ kind: "delete_selected" });
+          }
+          return;
+        }
+
+        if (lead === "z") {
+          setVimPendingKeys([]);
+          if (key === "a") {
+            outlinerRef.current?.toggleVisibilitySelected();
+          }
+          return;
+        }
+
+        setVimPendingKeys([]);
+        return;
+      }
+
+      // Global Vim triggers (work across panels & tabs).
+      if (key === ":") {
+        event.preventDefault();
+        openVimCommand("");
+        return;
+      }
+      if (key === "?") {
+        event.preventDefault();
+        setVimHelpOpen(true);
+        return;
+      }
+      if (key === "Space") {
+        // Preserve Space+drag canvas panning inside active Visual Script / Audio Graph tabs.
+        if (
+          activePanel === "viewport" &&
+          (activeScriptTabId !== null || activeAudioGraphTabId !== null)
+        ) {
+          return;
+        }
+        event.preventDefault();
+        setVimPendingKeys(["Space"]);
+        return;
+      }
+      if (key === "g") {
+        event.preventDefault();
+        setVimPendingKeys(["g"]);
+        return;
+      }
+      if (key >= "1" && key <= "6") {
+        const panelMap: Record<string, EditorPanelId> = {
+          "1": "outliner",
+          "2": "viewport",
+          "3": "inspector",
+          "4": "content",
+          "5": "console",
+          "6": "profiler",
+        };
+        event.preventDefault();
+        focusPanel(panelMap[key]);
+        return;
+      }
+
+      // If a graph/VFX/Blender tab is active and focused in the center pane, don't hijack single-letter keys.
+      if ((inAssetEditorTab || models.active) && activePanel === "viewport") {
+        return;
+      }
+
+      if (key === "u") {
+        event.preventDefault();
+        void handleUndo();
+        flashVimStatus("Undo");
+        return;
+      }
+
+      if (activePanel === "outliner") {
+        if (key === "j" || key === "ArrowDown") {
+          event.preventDefault();
+          outlinerRef.current?.moveSelection(1);
+        } else if (key === "k" || key === "ArrowUp") {
+          event.preventDefault();
+          outlinerRef.current?.moveSelection(-1);
+        } else if (key === "G") {
+          event.preventDefault();
+          outlinerRef.current?.selectLast();
+        } else if (key === "l" || key === "ArrowRight") {
+          event.preventDefault();
+          outlinerRef.current?.expandOrCollapseSelected(true);
+        } else if (key === "h" || key === "ArrowLeft") {
+          event.preventDefault();
+          outlinerRef.current?.expandOrCollapseSelected(false);
+        } else if (key === "r" || key === "Enter") {
+          event.preventDefault();
+          outlinerRef.current?.startRenameSelected();
+        } else if (key === "a" || key === "o") {
+          event.preventDefault();
+          outlinerRef.current?.openAddMenu();
+        } else if (key === "d") {
+          event.preventDefault();
+          setVimPendingKeys(["d"]);
+        } else if (key === "z") {
+          event.preventDefault();
+          setVimPendingKeys(["z"]);
+        } else if (key === "f") {
+          event.preventDefault();
+          void handleFocusCamera();
+        } else if (key === "/") {
+          event.preventDefault();
+          outlinerRef.current?.focusSearch();
+        }
+        return;
+      }
+
+      if (activePanel === "content") {
+        if (key === "j" || key === "ArrowDown") {
+          event.preventDefault();
+          contentBrowserRef.current?.moveSelection("down");
+        } else if (key === "k" || key === "ArrowUp") {
+          event.preventDefault();
+          contentBrowserRef.current?.moveSelection("up");
+        } else if (key === "h" || key === "ArrowLeft") {
+          event.preventDefault();
+          contentBrowserRef.current?.moveSelection("left");
+        } else if (key === "l" || key === "ArrowRight") {
+          event.preventDefault();
+          contentBrowserRef.current?.moveSelection("right");
+        } else if (key === "G") {
+          event.preventDefault();
+          contentBrowserRef.current?.selectLast();
+        } else if (key === "Enter") {
+          event.preventDefault();
+          contentBrowserRef.current?.activateSelected();
+        } else if (key === "-" || key === "Backspace") {
+          event.preventDefault();
+          contentBrowserRef.current?.goParentFolder();
+        } else if (key === "a" || key === "o") {
+          event.preventDefault();
+          contentBrowserRef.current?.openCreateMenu();
+        } else if (key === "s") {
+          event.preventDefault();
+          contentBrowserRef.current?.spawnSelected();
+        } else if (key === "r") {
+          event.preventDefault();
+          contentBrowserRef.current?.focusRenameSelected();
+        } else if (key === "d") {
+          event.preventDefault();
+          setVimPendingKeys(["d"]);
+        } else if (key === "/") {
+          event.preventDefault();
+          contentBrowserRef.current?.focusSearch();
+        }
+        return;
+      }
+
+      if (activePanel === "inspector") {
+        if (key === "j" || key === "ArrowDown") {
+          event.preventDefault();
+          inspectorRef.current?.moveFieldFocus(1);
+        } else if (key === "k" || key === "ArrowUp") {
+          event.preventDefault();
+          inspectorRef.current?.moveFieldFocus(-1);
+        } else if (key === "G") {
+          event.preventDefault();
+          inspectorRef.current?.selectLastField();
+        } else if (key === "Enter") {
+          event.preventDefault();
+          inspectorRef.current?.activateFocusedField();
+        } else if (key === "a") {
+          event.preventDefault();
+          inspectorRef.current?.openAddComponent();
+        }
+        return;
+      }
+
+      // Viewport panel NORMAL mode actions.
+      if (key === "v" || key === "i") {
+        event.preventDefault();
+        enterFlyMode();
+        return;
+      }
+      if (key === "f") {
+        event.preventDefault();
+        void handleFocusCamera();
+        return;
+      }
+      if (key === "x") {
+        event.preventDefault();
+        executeVimCommand({ kind: "toggle_gizmo_space" });
+        return;
+      }
+      if (key === "d") {
+        event.preventDefault();
+        setVimPendingKeys(["d"]);
+        return;
+      }
+
+      // Preserve W/E/R gizmo mode shortcuts when viewport is active (not canvas RMB fly).
+      if (tag !== "CANVAS") {
+        const nextMode =
+          event.code === "KeyW"
+            ? "translate"
+            : event.code === "KeyE"
+              ? "rotate"
+              : event.code === "KeyR"
+                ? "scale"
+                : null;
+        if (nextMode) {
+          event.preventDefault();
+          handleChangeGizmoState({ ...gizmoState, mode: nextMode });
+        }
       }
     }
+
     window.addEventListener("keydown", onWindowKeyDown);
+    window.addEventListener("keyup", onWindowKeyUp);
     return () => {
       window.removeEventListener("keydown", onWindowKeyDown);
+      window.removeEventListener("keyup", onWindowKeyUp);
     };
   }, [
     models.active,
@@ -1874,12 +2923,21 @@ export function App() {
     activeVfxTabId,
     hubOpen,
     projectDialog,
+    createObjectRequest,
+    vimCommandOpen,
+    vimHelpOpen,
+    outlinerMenuOpen,
+    contentMenuOpen,
+    inspectorMenuOpen,
     busy,
     brpClient,
     hostStatus.state,
     ipcState,
     pieState.state,
     pieActive,
+    vimMode,
+    vimPendingKeys,
+    activePanel,
     handlePiePlay,
     handlePiePause,
     handlePieStep,
@@ -1888,7 +2946,18 @@ export function App() {
     handleUndo,
     handleRedo,
     handleChangeGizmoState,
+    handleViewportInput,
+    handleFocusCamera,
     gizmoState,
+    enterFlyMode,
+    exitFlyMode,
+    openVimCommand,
+    executeVimCommand,
+    focusPanel,
+    toggleZenLayout,
+    cycleWorkspaceTab,
+    closeActiveWorkspaceTab,
+    flashVimStatus,
   ]);
 
   const selectedNode = useMemo(
@@ -1983,8 +3052,10 @@ export function App() {
       <Toolbar
         brpClient={brpClient}
         projectKey={`${hostStatus.project_dir ?? ""}:${hostStatus.pid ?? ""}`}
+        projectDisplayName={projectDisplayName}
+        projectWorldMode={projectWorldMode}
+        isHybridProject={isHybridProject}
         physicsDebug={physicsDebug}
-        samples={samples}
         activeProject={activeProject}
         hostStatus={hostStatus}
         ipcState={ipcState}
@@ -1996,7 +3067,6 @@ export function App() {
         pieBusy={pieBusy}
         metrics={metrics}
         busy={busy}
-        onSelectProject={(dir) => void handleStartForProject(dir)}
         onBrowseProject={() => { setBannerError(null); setHubOpen(true); }}
         onProjectSettings={() => setProjectDialog("settings")}
         onBuildExport={() => setProjectDialog("export")}
@@ -2030,6 +3100,13 @@ export function App() {
           const updated = { ...activeProject, default_mode, startup_scene };
           setActiveProject(updated);
           setSamples((prev) => prev.map((p) => p.root_dir === updated.root_dir ? updated : p));
+          if (default_mode === "2d" && viewportState.camera_mode !== "2d") {
+            ipcClient?.setCameraMode("2d");
+            setViewportState((prev) => ({ ...prev, camera_mode: "2d" }));
+          } else if (default_mode === "3d" && viewportState.camera_mode !== "3d") {
+            ipcClient?.setCameraMode("3d");
+            setViewportState((prev) => ({ ...prev, camera_mode: "3d" }));
+          }
           setProjectDialog(null);
           appendLog({ timestamp_ms: Date.now(), level: "info", target: "project", message: "Saved project settings for the next launch." });
         }} />}
@@ -2052,11 +3129,14 @@ export function App() {
         onChange={updateLayout}
         left={
           <OutlinerPanel
+            ref={outlinerRef}
             roots={hierarchy}
             selectedGuids={selection}
             prefabs={prefabs}
             connected={ipcState === "connected" || brpClient !== null}
             pieActive={pieActive}
+            vimPanelFocused={activePanel === "outliner"}
+            onFocusPanel={() => setActivePanel("outliner")}
             onSelect={handleSelectEntities}
             onToggleVisibility={(node) => void handleToggleVisibility(node)}
             onSpawnPreset={(preset, parentGuid) =>
@@ -2068,12 +3148,23 @@ export function App() {
             onBrowseSpawnPrefab={(parentGuid) =>
               void handleBrowseSpawnPrefab(parentGuid)
             }
+            onRequestCreateObject={(kind) => openCreateObjectDialog(kind)}
+            onRequestCreateTilemap={
+              brpClient && !pieActive
+                ? () => {
+                    setTilemapUuid(null);
+                    setProjectDialog("tilemap");
+                  }
+                : undefined
+            }
+            onFocusEntity={(guid) => void handleFocusCamera(guid)}
             onRename={(node, newName) => void handleRenameEntity(node, newName)}
             onDelete={(node) => void handleDeleteEntity(node)}
             onReparent={(guid, parentGuid) =>
               void handleReparentEntity(guid, parentGuid)
             }
             onCollapse={() => updateLayout({ ...layout, leftCollapsed: true })}
+            onMenuOpenChange={setOutlinerMenuOpen}
           />
         }
         center={
@@ -2086,13 +3177,8 @@ export function App() {
             activeAudioGraphTabId={activeAudioGraphTabId}
             vfxTabs={vfxTabs}
             activeVfxTabId={activeVfxTabId}
-            occluded={
-              nativeDialogOpen ||
-              projectDialog !== null ||
-              activeScriptTabId !== null ||
-              activeAudioGraphTabId !== null ||
-              activeVfxTabId !== null
-            }
+            occluded={modelOccluded}
+            allowFocus={activePanel === "viewport"}
             select={models.setActive}
             close={models.close}
             selectScriptTab={handleSelectScriptTab}
@@ -2106,7 +3192,13 @@ export function App() {
               <VisualScriptEditor
                 key={tab.id}
                 active={tab.id === activeScriptTabId}
-                occluded={nativeDialogOpen || projectDialog !== null}
+                occluded={
+                  nativeDialogOpen ||
+                  projectDialog !== null ||
+                  createObjectRequest !== null ||
+                  vimCommandOpen ||
+                  vimHelpOpen
+                }
                 brpClient={brpClient}
                 initialScriptPath={tab.initialScriptPath}
                 initialAssetUuid={tab.initialAssetUuid}
@@ -2122,7 +3214,13 @@ export function App() {
               <AudioGraphEditor
                 key={tab.id}
                 active={tab.id === activeAudioGraphTabId}
-                occluded={nativeDialogOpen || projectDialog !== null}
+                occluded={
+                  nativeDialogOpen ||
+                  projectDialog !== null ||
+                  createObjectRequest !== null ||
+                  vimCommandOpen ||
+                  vimHelpOpen
+                }
                 brpClient={brpClient}
                 initialGraphPath={tab.initialGraphPath}
                 isNewGraph={tab.isNew}
@@ -2137,7 +3235,13 @@ export function App() {
               <VfxEditor
                 key={tab.id}
                 active={tab.id === activeVfxTabId}
-                occluded={nativeDialogOpen || projectDialog !== null}
+                occluded={
+                  nativeDialogOpen ||
+                  projectDialog !== null ||
+                  createObjectRequest !== null ||
+                  vimCommandOpen ||
+                  vimHelpOpen
+                }
                 path={tab.vfxPath}
                 brpClient={brpClient}
                 imageAssets={imageAssets}
@@ -2159,6 +3263,12 @@ export function App() {
               focusRequestToken={viewportFocusToken}
               physicsDebug={physicsDebug}
               assets={assetSnapshot?.assets ?? []}
+              vimFlyMode={vimMode === "fly"}
+              vimPanelFocused={activePanel === "viewport"}
+              onFocusPanel={() => setActivePanel("viewport")}
+              onRightButtonChange={(down) => {
+                viewportRmbDownRef.current = down;
+              }}
               subscribeFrames={subscribeFrames}
               onViewportInput={handleViewportInput}
               onToggleViewportMode={handleToggleViewportMode}
@@ -2183,17 +3293,19 @@ export function App() {
         consoleBadgeCount={consoleAlertCount}
         bottomContentBrowser={
           <ContentBrowserPanel
+            ref={contentBrowserRef}
             onEditTilemap={brpClient && !pieActive ? uuid => { setTilemapUuid(uuid); setProjectDialog("tilemap"); } : undefined}
-            onCreateModel={isRunningInTauri() && hostStatus.project_dir ? createModel : undefined}
+            onRequestCreateObject={(kind, folder) => openCreateObjectDialog(kind, folder)}
+            canCreateModel={isRunningInTauri() && Boolean(hostStatus.project_dir)}
+            canCreateVfx={Boolean(brpClient)}
+            canCreateAudioGraph={Boolean(brpClient)}
+            canCreateVisualScript={Boolean(brpClient)}
             onOpenModel={isRunningInTauri() && hostStatus.project_dir ? handleOpenModel : undefined}
             openModelIds={openModelIds}
-            onCreateVisualScript={brpClient ? handleCreateVisualScript : undefined}
             onEditVisualScript={brpClient ? handleEditVisualScriptAsset : undefined}
             openScriptIds={openScriptIds}
-            onCreateAudioGraph={brpClient ? handleCreateAudioGraph : undefined}
             onEditAudioGraph={brpClient ? handleEditAudioGraphPath : undefined}
             openAudioGraphPaths={openAudioGraphPaths}
-            onCreateVfx={brpClient ? handleCreateVfx : undefined}
             onEditVfx={brpClient ? handleEditVfxPath : undefined}
             openVfxPaths={openVfxPaths}
             snapshot={assetSnapshot}
@@ -2206,6 +3318,9 @@ export function App() {
             onSpawnAssetAtCenter={(asset) =>
               void handleSpawnAssetInViewport(asset)
             }
+            vimPanelFocused={activePanel === "content"}
+            onFocusPanel={() => setActivePanel("content")}
+            onMenuOpenChange={setContentMenuOpen}
           />
         }
         bottomConsole={
@@ -2221,6 +3336,7 @@ export function App() {
         right={
           <InspectorWidgets.Provider value={extensions.inspectors}>
           <InspectorPanel
+            ref={inspectorRef}
             selectedNode={selectedNode}
             prefabRootNode={selectedPrefabRootNode}
             selectedCount={selection.length}
@@ -2244,9 +3360,40 @@ export function App() {
             onEditAudioGraph={brpClient ? handleEditAudioGraphPath : undefined}
             onEditVfx={brpClient ? handleEditVfxPath : undefined}
             onCollapse={() => updateLayout({ ...layout, rightCollapsed: true })}
+            vimPanelFocused={activePanel === "inspector"}
+            onFocusPanel={() => setActivePanel("inspector")}
+            onMenuOpenChange={setInspectorMenuOpen}
           />
           </InspectorWidgets.Provider>
         }
+      />
+
+      <CreateObjectDialog
+        request={createObjectRequest}
+        onCancel={() => setCreateObjectRequest(null)}
+        onSubmit={handleSubmitCreateObject}
+      />
+
+      <VimOverlay
+        mode={vimMode}
+        activePanel={activePanel}
+        pieActive={pieActive}
+        cameraMode={viewportState.camera_mode}
+        canSwitchCameraMode={isHybridProject}
+        pendingKeys={vimPendingKeys}
+        statusMessage={vimStatusMessage}
+        commandOpen={vimCommandOpen}
+        initialCommandText={vimCommandInitial}
+        helpOpen={vimHelpOpen}
+        onEnterFly={enterFlyMode}
+        onExitToNormal={exitFlyMode}
+        onOpenCommand={openVimCommand}
+        onCloseCommand={closeVimCommand}
+        onExecuteCommand={executeVimCommand}
+        onAdvancePendingKey={(key) => setVimPendingKeys((prev) => [...prev, key])}
+        onCancelPendingKeys={() => setVimPendingKeys([])}
+        onToggleHelp={() => setVimHelpOpen((open) => !open)}
+        onSelectPanel={focusPanel}
       />
     </div>
   );
