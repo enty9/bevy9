@@ -1,11 +1,12 @@
 //! Deterministic Play-In-Editor (PIE) scene snapshot capture and full rollback restore.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 
 use bevy_ecs::{
     archetype::ArchetypeEntity,
     component::Component,
     entity::Entity,
+    hierarchy::Children,
     reflect::ReflectComponent,
     resource::Resource,
     world::World,
@@ -20,8 +21,7 @@ use crate::{
     hydration::{HydratedGltfModelRoot, HydratedTilemapTile},
     prefab::{PrefabInstance, PrefabMember},
     serialization::{
-        collect_subtree_entities, load_level_from_str, save_level_to_string, LevelMetadata,
-        SceneError, SublevelMember,
+        load_level_from_str, save_level_to_string, LevelMetadata, SceneError, SublevelMember,
     },
 };
 
@@ -72,24 +72,34 @@ pub fn clear_pie_scene_entities(world: &mut World) -> usize {
         })
         .collect();
 
-    let mut to_despawn = Vec::new();
-    let mut seen = HashSet::new();
+    let mut to_despawn = Vec::with_capacity(roots.len());
+    let mut seen = HashSet::with_capacity(roots.len());
+    let mut queue = VecDeque::with_capacity(roots.len());
     for root in roots {
-        for entity in collect_subtree_entities(world, root) {
-            if seen.insert(entity) {
-                to_despawn.push(entity);
+        if seen.insert(root) && world.get_entity(root).is_ok() {
+            queue.push_back(root);
+        }
+    }
+    while let Some(current) = queue.pop_front() {
+        to_despawn.push(current);
+        if let Some(children) = world.get::<Children>(current) {
+            for &child in children {
+                if seen.insert(child) && world.get_entity(child).is_ok() {
+                    queue.push_back(child);
+                }
             }
         }
     }
 
-    let mut despawned = 0usize;
-    for entity in to_despawn {
+    for &entity in &to_despawn {
         if world.get_entity(entity).is_ok() {
             world.despawn(entity);
-            despawned += 1;
         }
     }
-    despawned
+    to_despawn
+        .iter()
+        .filter(|&&entity| world.get_entity(entity).is_err())
+        .count()
 }
 
 /// Captures a deterministic [`PieSnapshot`] of all [`SceneEntity`] instances and active scene

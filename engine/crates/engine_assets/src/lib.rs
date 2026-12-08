@@ -75,6 +75,17 @@ impl Plugin for EngineAssetsPlugin {
                 .insert_resource(registry);
             return;
         }
+
+        let ddc_opt = app.world().get_resource::<DdcConfig>().cloned().or_else(|| {
+            app.world()
+                .get_resource::<ProjectPaths>()
+                .map(|p| DdcConfig::for_project_root(&p.root_dir))
+        });
+        if let Some(ddc) = &ddc_opt {
+            let _ = ddc.ensure_dirs();
+            registry.set_index_cache_path(ddc.root_dir.join("asset_index.v1.ron"));
+        }
+
         if let Err(err) = registry.scan_all() {
             tracing::warn!(error = %err, "initial AssetRegistry scan failed");
         }
@@ -82,13 +93,7 @@ impl Plugin for EngineAssetsPlugin {
         app.insert_resource(shared.clone());
         app.insert_resource(registry);
 
-        let ddc_opt = app.world().get_resource::<DdcConfig>().cloned().or_else(|| {
-            app.world()
-                .get_resource::<ProjectPaths>()
-                .map(|p| DdcConfig::for_project_root(&p.root_dir))
-        });
         if let Some(ddc) = ddc_opt {
-            let _ = ddc.ensure_dirs();
             if !app.world().contains_resource::<ThumbnailService>() {
                 app.insert_resource(ThumbnailService::new(
                     ddc.thumbnails_dir.clone(),

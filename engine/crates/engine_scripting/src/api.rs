@@ -16,6 +16,10 @@ use engine_audio::{
 };
 use engine_core::{AssetUuid, EntityGuid, EntityGuidMap, ProjectPaths};
 use engine_input::{ActionSample, ActionState, FixedActionState};
+use engine_net::{
+    ChannelKind, ClientId, NetId, NetRuntime, NetValue, OutboundRpc, OutboundRpcQueue, Replicated,
+    ReplicatedState, RpcTarget,
+};
 use engine_physics::{
     BodyKind, CastFilter, CharacterMotion2D, CharacterMotion3D, ContactPhase, PhysicsDimension,
     PhysicsWorld2D, PhysicsWorld3D, RigidBody2D, RigidBody3D,
@@ -172,6 +176,17 @@ pub enum ScriptCommand {
     DespawnEntity(Entity),
     /// Emits a [`ScriptCustomEvent`] observer trigger.
     EmitCustomEvent(ScriptCustomEvent),
+    /// Queues an outbound network RPC via [`OutboundRpcQueue`].
+    SendNetRpc(OutboundRpc),
+    /// Updates a key in the entity's [`ReplicatedState`] component.
+    SetReplicatedState {
+        /// Target replicated entity.
+        entity: Entity,
+        /// State field key.
+        key: String,
+        /// New replicated value (`None` removes the key).
+        value: Option<NetValue>,
+    },
 }
 
 /// Shared interior state backing Rhai API handle objects during a single script hook invocation.
@@ -380,6 +395,81 @@ pub struct ScriptWorldHandle(pub(crate) Arc<Mutex<ScriptCallState>>);
 /// Rhai handle exposing custom event emission and logging (`events` variable in scripts).
 #[derive(Clone)]
 pub struct ScriptEventsHandle(pub(crate) Arc<Mutex<ScriptCallState>>);
+
+/// Rhai handle exposing `engine_net` role, RPCs, and replicated entity state (`net` variable in scripts).
+#[derive(Clone)]
+pub struct ScriptNetHandle(pub(crate) Arc<Mutex<ScriptCallState>>);
+
+/// Converts an `engine_net` [`NetValue`] into a Rhai [`Dynamic`].
+pub fn net_value_to_dynamic(value: &NetValue) -> Dynamic {
+    match value {
+        NetValue::Bool(b) => Dynamic::from(*b),
+        NetValue::Int(i) => Dynamic::from(*i),
+        NetValue::Float(f) => Dynamic::from(f64::from(*f)),
+        NetValue::Vec2(v) => Dynamic::from(*v),
+        NetValue::Vec3(v) => Dynamic::from(*v),
+        NetValue::Quat(q) => quat_to_dynamic(*q),
+        NetValue::String(s) => Dynamic::from(s.clone()),
+    }
+}
+
+fn dynamic_to_net_value(val: &Dynamic) -> Result<NetValue, Box<EvalAltResult>> {
+    if let Ok(b) = val.as_bool() {
+        return Ok(NetValue::Bool(b));
+    }
+    if let Ok(i) = val.as_int() {
+        return Ok(NetValue::Int(i));
+    }
+    if let Ok(f) = val.as_float() {
+        if !f.is_finite() {
+            return Err(rhai_err("net value float must be finite"));
+        }
+        return Ok(NetValue::Float(f as f32));
+    }
+    if let Some(v) = val.clone().try_cast::<Vec2>() {
+        return Ok(NetValue::Vec2(v));
+    }
+    if let Some(v) = val.clone().try_cast::<Vec3>() {
+        return Ok(NetValue::Vec3(v));
+    }
+    if let Some(q) = dynamic_to_quat(val) {
+        return Ok(NetValue::Quat(q));
+    }
+    if let Ok(s) = val.clone().into_string() {
+        return Ok(NetValue::String(s));
+    }
+    Err(rhai_err(format!(
+        "unsupported net value type `{}` (expected bool, int, float, Vec2, Vec3, Quat, or string)",
+        val.type_name()
+    )))
+}
+
+fn parse_rpc_target(raw: &str) -> Result<RpcTarget, Box<EvalAltResult>> {
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("server") {
+        return Ok(RpcTarget::Server);
+    }
+    if trimmed.eq_ignore_ascii_case("all") || trimmed.eq_ignore_ascii_case("all_clients") {
+        return Ok(RpcTarget::AllClients);
+    }
+    if let Some(rest) = trimmed
+        .strip_prefix("client:")
+        .or_else(|| trimmed.strip_prefix("CLIENT:"))
+        && let Ok(id) = rest.trim().parse::<u64>()
+    {
+        return Ok(RpcTarget::Client(ClientId(id)));
+    }
+    if let Some(rest) = trimmed
+        .strip_prefix("except:")
+        .or_else(|| trimmed.strip_prefix("all_except:"))
+        && let Ok(id) = rest.trim().parse::<u64>()
+    {
+        return Ok(RpcTarget::AllExcept(ClientId(id)));
+    }
+    Err(rhai_err(format!(
+        "invalid RPC target '{raw}' (expected 'server', 'all', 'client:<id>', or 'except:<id>')"
+    )))
+}
 
 fn with_transform_mut(
     state_arc: &Arc<Mutex<ScriptCallState>>,
@@ -719,6 +809,7 @@ pub(crate) fn register_script_api(engine: &mut Engine, context: &ScriptCallConte
     register_animation_api(engine);
     register_world_api(engine);
     register_events_api(engine);
+    register_net_api(engine);
     register_global_helpers(engine, &context.inner);
 
     engine.on_print(|text| {
@@ -1928,6 +2019,179 @@ fn register_events_api(engine: &mut Engine) {
     });
 }
 
+fn register_net_api(engine: &mut Engine) {
+    engine.register_type_with_name::<ScriptNetHandle>("NetApi");
+
+    engine.register_fn("is_active", |h: &mut ScriptNetHandle| -> bool {
+        let state = h.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        state
+            .world
+            .as_ref()
+            .and_then(|w| w.get_resource::<NetRuntime>())
+            .is_some_and(NetRuntime::is_active)
+    });
+    engine.register_fn("role", |h: &mut ScriptNetHandle| -> String {
+        let state = h.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        state
+            .world
+            .as_ref()
+            .and_then(|w| w.get_resource::<NetRuntime>())
+            .map_or_else(|| "offline".to_owned(), |r| r.role().as_str().to_owned())
+    });
+    engine.register_fn("is_server", |h: &mut ScriptNetHandle| -> bool {
+        let state = h.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        state
+            .world
+            .as_ref()
+            .and_then(|w| w.get_resource::<NetRuntime>())
+            .is_some_and(|r| r.role().is_authoritative())
+    });
+    engine.register_fn("is_client", |h: &mut ScriptNetHandle| -> bool {
+        let state = h.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        state
+            .world
+            .as_ref()
+            .and_then(|w| w.get_resource::<NetRuntime>())
+            .is_some_and(|r| r.role().is_client())
+    });
+    engine.register_fn("is_connected", |h: &mut ScriptNetHandle| -> bool {
+        let state = h.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        state
+            .world
+            .as_ref()
+            .and_then(|w| w.get_resource::<NetRuntime>())
+            .is_some_and(NetRuntime::is_connected)
+    });
+    engine.register_fn("local_client_id", |h: &mut ScriptNetHandle| -> i64 {
+        let state = h.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        state
+            .world
+            .as_ref()
+            .and_then(|w| w.get_resource::<NetRuntime>())
+            .and_then(NetRuntime::local_client_id)
+            .map_or(-1, |c| c.0 as i64)
+    });
+    engine.register_fn("tick", |h: &mut ScriptNetHandle| -> i64 {
+        let state = h.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        state
+            .world
+            .as_ref()
+            .and_then(|w| w.get_resource::<NetRuntime>())
+            .map_or(0, |r| i64::from(r.tick().0))
+    });
+    engine.register_fn("peer_count", |h: &mut ScriptNetHandle| -> i64 {
+        let state = h.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        state
+            .world
+            .as_ref()
+            .and_then(|w| w.get_resource::<NetRuntime>())
+            .map_or(0, |r| r.peer_count() as i64)
+    });
+    engine.register_fn("net_id", |h: &mut ScriptNetHandle| -> i64 {
+        let state = h.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(entity) = state.active_entity else {
+            return 0;
+        };
+        state
+            .world
+            .as_ref()
+            .and_then(|w| w.get::<Replicated>(entity))
+            .map_or(0, |r| r.net_id as i64)
+    });
+    engine.register_fn(
+        "get_state",
+        |h: &mut ScriptNetHandle, key: ImmutableString| -> Dynamic {
+            let state = h.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(entity) = state.active_entity else {
+                return Dynamic::UNIT;
+            };
+            state
+                .world
+                .as_ref()
+                .and_then(|w| w.get::<ReplicatedState>(entity))
+                .and_then(|rs| rs.get(key.as_str()))
+                .map_or(Dynamic::UNIT, net_value_to_dynamic)
+        },
+    );
+    engine.register_fn(
+        "set_state",
+        |h: &mut ScriptNetHandle,
+         key: ImmutableString,
+         value: Dynamic|
+         -> Result<(), Box<EvalAltResult>> {
+            let mut state = h.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let entity = state
+                .active_entity
+                .ok_or_else(|| rhai_err("no active script entity"))?;
+            let parsed = if value.is_unit() {
+                None
+            } else {
+                Some(dynamic_to_net_value(&value)?)
+            };
+            state.commands.push(ScriptCommand::SetReplicatedState {
+                entity,
+                key: key.to_string(),
+                value: parsed,
+            });
+            Ok(())
+        },
+    );
+    engine.register_fn(
+        "send_rpc",
+        |h: &mut ScriptNetHandle,
+         name: ImmutableString,
+         target: ImmutableString,
+         payload: Array|
+         -> Result<(), Box<EvalAltResult>> {
+            let parsed_target = parse_rpc_target(target.as_str())?;
+            let mut values = Vec::with_capacity(payload.len());
+            for item in &payload {
+                values.push(dynamic_to_net_value(item)?);
+            }
+            let mut state = h.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.commands.push(ScriptCommand::SendNetRpc(OutboundRpc {
+                name: name.to_string(),
+                target: parsed_target,
+                entity_net_id: None,
+                channel: ChannelKind::ReliableOrdered,
+                payload: values,
+            }));
+            Ok(())
+        },
+    );
+    engine.register_fn(
+        "send_entity_rpc",
+        |h: &mut ScriptNetHandle,
+         name: ImmutableString,
+         target: ImmutableString,
+         payload: Array|
+         -> Result<(), Box<EvalAltResult>> {
+            let parsed_target = parse_rpc_target(target.as_str())?;
+            let mut values = Vec::with_capacity(payload.len());
+            for item in &payload {
+                values.push(dynamic_to_net_value(item)?);
+            }
+            let mut state = h.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let entity_net_id = state.active_entity.and_then(|e| {
+                state
+                    .world
+                    .as_ref()
+                    .and_then(|w| w.get::<Replicated>(e))
+                    .map(|r| NetId(r.net_id))
+                    .filter(|id| id.is_assigned())
+            });
+            state.commands.push(ScriptCommand::SendNetRpc(OutboundRpc {
+                name: name.to_string(),
+                target: parsed_target,
+                entity_net_id,
+                channel: ChannelKind::ReliableOrdered,
+                payload: values,
+            }));
+            Ok(())
+        },
+    );
+}
+
 fn register_global_helpers(engine: &mut Engine, state_arc: &Arc<Mutex<ScriptCallState>>) {
     let s = state_arc.clone();
     engine.register_fn("log", move |msg: Dynamic| {
@@ -2527,6 +2791,27 @@ pub fn flush_script_commands(
             }
             ScriptCommand::EmitCustomEvent(event) => {
                 world.trigger(event);
+            }
+            ScriptCommand::SendNetRpc(rpc) => {
+                if let Some(mut queue) = world.get_resource_mut::<OutboundRpcQueue>() {
+                    queue.send(rpc);
+                }
+            }
+            ScriptCommand::SetReplicatedState { entity, key, value } => {
+                if world.get_entity(entity).is_err() {
+                    continue;
+                }
+                if world.get::<ReplicatedState>(entity).is_none() && value.is_some() {
+                    world.entity_mut(entity).insert(ReplicatedState::default());
+                }
+                if let Some(mut rs) = world.get_mut::<ReplicatedState>(entity) {
+                    match value {
+                        Some(val) => rs.set(key, val),
+                        None => {
+                            let _ = rs.remove(&key);
+                        }
+                    }
+                }
             }
         }
     }

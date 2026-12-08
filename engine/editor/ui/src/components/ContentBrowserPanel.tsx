@@ -1,5 +1,7 @@
 import {
+  memo,
   useCallback,
+  useDeferredValue,
   useEffect,
   useImperativeHandle,
   useMemo,
@@ -25,6 +27,7 @@ import {
   List,
   Mountain,
   Music2,
+  Network,
   Package,
   Pencil,
   Play,
@@ -43,8 +46,9 @@ import {
 } from "../lib/assetDrag";
 import { focusEditorWindow, pickImportAssetFiles } from "../lib/tauriBridge";
 import { isEditableModel } from "../lib/modelTabs";
-import { isAudioGraphPath } from "../lib/audioGraph";
-import { isVfxPath } from "../lib/vfx";
+import { isAudioGraphPath } from "../lib/audioGraphMeta";
+import { isVfxPath } from "../lib/vfxMeta";
+import { sharedThumbnailCache, ThumbnailLruCache } from "../lib/thumbnailCache";
 import type { ContextMenuSection } from "../lib/contextMenu";
 import type { CreatableObjectKind } from "../lib/objectNaming";
 import { ContextMenu } from "./ContextMenu";
@@ -92,6 +96,7 @@ interface ContentBrowserPanelProps {
   brpClient: BrpClient | null;
   onImportPaths: (paths: string[], folder: string) => Promise<void>;
   onRefreshAssets: () => Promise<void>;
+  onApplyAssetSnapshot?: (snapshot: AssetRegistrySnapshot) => void;
   onOpenScenePath?: (scenePath: string) => void;
   onSpawnAssetAtCenter?: (asset: AssetRecord) => void;
   vimPanelFocused?: boolean;
@@ -114,6 +119,7 @@ const KIND_FILTERS: Array<{ id: AssetKind | "all"; label: string }> = [
   { id: "world_partition", label: "World Partitions" },
   { id: "terrain", label: "Terrains" },
   { id: "foliage", label: "Foliage" },
+  { id: "net_config", label: "Net Profiles" },
 ];
 
 function formatBytes(bytes: number): string {
@@ -158,6 +164,8 @@ function renderKindIcon(kind: AssetKind, size = 18) {
       return <Mountain size={size} className="cb-kind-icon kind-terrain" />;
     case "foliage":
       return <Trees size={size} className="cb-kind-icon kind-foliage" />;
+    case "net_config":
+      return <Network size={size} className="cb-kind-icon kind-image" />;
     case "unknown":
       return <Box size={size} className="cb-kind-icon" />;
   }
@@ -193,6 +201,8 @@ function kindShortLabel(kind: AssetKind): string {
       return "TERRAIN";
     case "foliage":
       return "FOLIAGE";
+    case "net_config":
+      return "NET";
     case "unknown":
       return "FILE";
   }
@@ -214,6 +224,8 @@ function renderCbMenuIcon(icon?: string) {
       return <Mountain size={13} className="cb-kind-icon kind-terrain" />;
     case "foliage":
       return <Trees size={13} className="cb-kind-icon kind-foliage" />;
+    case "net_config":
+      return <Network size={13} className="cb-kind-icon kind-image" />;
     case "folder":
       return <FolderPlus size={13} className="cb-folder-glyph" />;
     case "open_folder":
@@ -244,7 +256,10 @@ interface CbContextMenuState {
   autoFocusSearch?: boolean;
 }
 
-export function ContentBrowserPanel({
+const EMPTY_STRINGS: string[] = [];
+const THUMBNAIL_BATCH_SIZE = 24;
+
+export const ContentBrowserPanel = memo(function ContentBrowserPanel({
   ref,
   onEditTilemap,
   onRequestCreateObject,
@@ -255,17 +270,18 @@ export function ContentBrowserPanel({
   onOpenModel,
   openModelIds,
   onEditVisualScript,
-  openScriptIds = [],
+  openScriptIds = EMPTY_STRINGS,
   onEditAudioGraph,
-  openAudioGraphPaths = [],
+  openAudioGraphPaths = EMPTY_STRINGS,
   onEditVfx,
-  openVfxPaths = [],
+  openVfxPaths = EMPTY_STRINGS,
   snapshot,
   currentFolder,
   onChangeFolder,
   brpClient,
   onImportPaths,
   onRefreshAssets,
+  onApplyAssetSnapshot,
   onOpenScenePath,
   onSpawnAssetAtCenter,
   vimPanelFocused = false,
@@ -277,11 +293,17 @@ export function ContentBrowserPanel({
   const mainAreaRef = useRef<HTMLDivElement | null>(null);
   const gridRef = useRef<HTMLDivElement | null>(null);
   const [search, setSearch] = useState("");
+  const deferredSearch = useDeferredValue(search);
   const [kindFilter, setKindFilter] = useState<AssetKind | "all">("all");
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
   const [selectedUuid, setSelectedUuid] = useState<string | null>(null);
   const [selectedFolderPath, setSelectedFolderPath] = useState<string | null>(null);
-  const [thumbnails, setThumbnails] = useState<Record<string, string>>({});
+  const projectRoot = snapshot?.root_dir ?? "";
+  const [thumbnails, setThumbnails] = useState<Record<string, string>>(() => {
+    sharedThumbnailCache.syncProjectRoot(snapshot?.root_dir ?? null);
+    return sharedThumbnailCache.toRecord();
+  });
+  const inFlightThumbKeysRef = useRef<Set<string>>(new Set());
   const [cbMenu, setCbMenu] = useState<CbContextMenuState | null>(null);
 
   const [renamePath, setRenamePath] = useState("");
@@ -396,10 +418,15 @@ export function ContentBrowserPanel({
     ],
   );
 
-  // Close context menu when switching or stopping projects.
+  // Close context menu and sync shared thumbnail cache when switching or stopping projects.
   useEffect(() => {
     setContextMenuState(null);
     setSelectedFolderPath(null);
+    const root = snapshot?.root_dir ?? null;
+    if (sharedThumbnailCache.syncProjectRoot(root)) {
+      inFlightThumbKeysRef.current.clear();
+      setThumbnails({});
+    }
   }, [snapshot?.root_dir, setContextMenuState]);
 
   // Sync details editor drafts when selecting a different asset or updated revision.
@@ -427,7 +454,7 @@ export function ContentBrowserPanel({
     if (!snapshot) {
       return [];
     }
-    const q = search.trim().toLowerCase();
+    const q = deferredSearch.trim().toLowerCase();
     return snapshot.folders.filter((folder) => {
       if (directParentFolder(folder.relative_path) !== currentFolder) {
         return false;
@@ -437,13 +464,13 @@ export function ContentBrowserPanel({
       }
       return true;
     });
-  }, [snapshot, currentFolder, search]);
+  }, [snapshot, currentFolder, deferredSearch]);
 
   const visibleAssets = useMemo(() => {
     if (!snapshot) {
       return [];
     }
-    const q = search.trim().toLowerCase();
+    const q = deferredSearch.trim().toLowerCase();
     const globalFilterActive = q.length > 0 || kindFilter !== "all";
     return snapshot.assets.filter((asset) => {
       if (kindFilter !== "all") {
@@ -471,44 +498,87 @@ export function ContentBrowserPanel({
       }
       return true;
     });
-  }, [snapshot, currentFolder, kindFilter, search]);
+  }, [snapshot, currentFolder, kindFilter, deferredSearch]);
 
-  // Lazy-fetch PNG thumbnails for visible assets.
+  // Batch-fetch PNG thumbnails for visible assets that actually support thumbnails.
+  // Never depend on `thumbnails` state so completing a batch never cancels or restarts this effect.
   useEffect(() => {
     if (!brpClient || visibleAssets.length === 0) {
       return;
     }
-    let cancelled = false;
-    const missing = visibleAssets.filter(
-      (asset) => !thumbnails[`${asset.uuid}:${asset.source_hash}`],
-    );
+
+    const missing = visibleAssets.filter((asset) => {
+      if (!asset.has_thumbnail || isAudioGraphPath(asset.relative_path)) {
+        return false;
+      }
+      const cacheKey = ThumbnailLruCache.makeKey(
+        projectRoot,
+        asset.uuid,
+        asset.source_hash,
+      );
+      return (
+        !sharedThumbnailCache.has(cacheKey) &&
+        !inFlightThumbKeysRef.current.has(cacheKey)
+      );
+    });
     if (missing.length === 0) {
       return;
     }
 
-    const fetchNextBatch = async () => {
-      for (const asset of missing.slice(0, 24)) {
+    let cancelled = false;
+    const controller = new AbortController();
+
+    const fetchBatches = async () => {
+      for (let start = 0; start < missing.length; start += THUMBNAIL_BATCH_SIZE) {
         if (cancelled) {
           return;
         }
+        const batch = missing.slice(start, start + THUMBNAIL_BATCH_SIZE);
+        const batchKeys = batch.map((asset) =>
+          ThumbnailLruCache.makeKey(projectRoot, asset.uuid, asset.source_hash),
+        );
+        for (const key of batchKeys) {
+          inFlightThumbKeysRef.current.add(key);
+        }
         try {
-          const res = await brpClient.getAssetThumbnail(asset.uuid);
-          if (!cancelled && res.ready && res.data_url) {
-            const key = `${asset.uuid}:${asset.source_hash}`;
-            setThumbnails((prev) =>
-              prev[key] === res.data_url ? prev : { ...prev, [key]: res.data_url! },
-            );
+          const response = await brpClient.getAssetThumbnails(
+            batch.map((asset) => asset.uuid),
+            controller.signal,
+          );
+          if (cancelled) {
+            return;
+          }
+          const updates: Record<string, string> = {};
+          let hasUpdates = false;
+          for (let idx = 0; idx < batch.length; idx += 1) {
+            const asset = batch[idx]!;
+            const entry = response[asset.uuid];
+            if (entry?.ready && entry.data_url) {
+              const cacheKey = batchKeys[idx]!;
+              sharedThumbnailCache.set(cacheKey, entry.data_url);
+              updates[cacheKey] = entry.data_url;
+              hasUpdates = true;
+            }
+          }
+          if (hasUpdates) {
+            setThumbnails((prev) => ({ ...prev, ...updates }));
           }
         } catch {
-          // Non-fatal; next AssetsChanged / selection will retry.
+          // Non-fatal; next AssetsChanged or folder revisit will retry.
+        } finally {
+          for (const key of batchKeys) {
+            inFlightThumbKeysRef.current.delete(key);
+          }
         }
       }
     };
-    void fetchNextBatch();
+
+    void fetchBatches();
     return () => {
       cancelled = true;
+      controller.abort();
     };
-  }, [brpClient, visibleAssets, thumbnails]);
+  }, [brpClient, visibleAssets, projectRoot]);
 
   const breadcrumbs = useMemo(() => {
     if (!currentFolder) {
@@ -999,6 +1069,24 @@ export function ContentBrowserPanel({
               .catch((err) => setActionError(String(err)));
           },
         },
+        {
+          id: "create:net_config",
+          label: "Network Profile (.net.ron)",
+          keywords: "new network multiplayer replication rpc prediction",
+          icon: "net_config",
+          disabled: !snapshot || busyAction,
+          onSelect: () => {
+            const prefix = targetFolder ? `${targetFolder}/` : "net/";
+            const stamp = Date.now().toString(36).slice(-4);
+            void brpClient
+              .netAssetCreate({
+                path: `${prefix}profile_${stamp}.net.ron`,
+                name: `Network Profile ${stamp}`,
+              })
+              .then(() => onRefreshAssets())
+              .catch((err) => setActionError(String(err)));
+          },
+        },
       );
     }
     if (onRequestCreateObject) {
@@ -1037,7 +1125,14 @@ export function ContentBrowserPanel({
           label: "Rescan Project Assets",
           icon: "rescan",
           disabled: !brpClient || busyAction,
-          onSelect: () => void brpClient?.rescanAssets().then(() => onRefreshAssets()),
+          onSelect: () =>
+            void brpClient?.rescanAssets().then((nextSnapshot) => {
+              if (onApplyAssetSnapshot) {
+                onApplyAssetSnapshot(nextSnapshot);
+              } else {
+                void onRefreshAssets();
+              }
+            }),
         },
       ],
     });
@@ -1062,6 +1157,7 @@ export function ContentBrowserPanel({
     brpClient,
     handleImportClick,
     onRefreshAssets,
+    onApplyAssetSnapshot,
   ]);
 
   function handleBackgroundContextMenu(event: ReactMouseEvent<HTMLDivElement>) {
@@ -1161,7 +1257,15 @@ export function ContentBrowserPanel({
             type="button"
             className="icon-btn"
             disabled={!brpClient || busyAction}
-            onClick={() => void brpClient?.rescanAssets().then(() => onRefreshAssets())}
+            onClick={() =>
+              void brpClient?.rescanAssets().then((nextSnapshot) => {
+                if (onApplyAssetSnapshot) {
+                  onApplyAssetSnapshot(nextSnapshot);
+                } else {
+                  void onRefreshAssets();
+                }
+              })
+            }
             title="Rescan project assets"
           >
             <RefreshCw size={13} />
@@ -1279,7 +1383,12 @@ export function ContentBrowserPanel({
               ))}
 
               {visibleAssets.map((asset) => {
-                const thumbUrl = thumbnails[`${asset.uuid}:${asset.source_hash}`];
+                const thumbKey = ThumbnailLruCache.makeKey(
+                  projectRoot,
+                  asset.uuid,
+                  asset.source_hash,
+                );
+                const thumbUrl = thumbnails[thumbKey] ?? sharedThumbnailCache.get(thumbKey);
                 const isSelected = asset.uuid === selectedUuid;
                 const isAudioGraph = isAudioGraphPath(asset.relative_path);
                 const isOpenModel = openModelIds.includes(asset.uuid);
@@ -1331,6 +1440,8 @@ export function ContentBrowserPanel({
                           src={thumbUrl}
                           alt={asset.name}
                           className="cb-thumb-img"
+                          loading="lazy"
+                          decoding="async"
                           draggable={false}
                         />
                       ) : (
@@ -2019,4 +2130,4 @@ export function ContentBrowserPanel({
       />
     </div>
   );
-}
+});

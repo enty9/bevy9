@@ -122,6 +122,8 @@ pub fn infer_asset_kind(path: &Path) -> AssetKind {
         AssetKind::Terrain
     } else if lower.ends_with(".foliage.ron") {
         AssetKind::Foliage
+    } else if lower.ends_with(".net.ron") {
+        AssetKind::NetConfig
     } else if lower.ends_with(".rhai") {
         AssetKind::Script
     } else if [".wav", ".ogg", ".mp3", ".flac"]
@@ -151,7 +153,7 @@ pub fn compute_file_blake3(path: &Path) -> Result<String, AssetError> {
         source,
     })?;
     let mut hasher = blake3::Hasher::new();
-    let mut buf = [0u8; 16 * 1024];
+    let mut buf = [0u8; 64 * 1024];
     loop {
         let read = file.read(&mut buf).map_err(|source| AssetError::Io {
             path: path.to_path_buf(),
@@ -293,15 +295,9 @@ pub fn inspect_gltf_sub_assets(abs_path: &Path) -> Vec<SubAssetInfo> {
 }
 
 /// Scans text-based engine files (`.level.ron`, `.prefab.ron`, `.tilemap.ron`, `.mat.ron`, `.rhai`)
-/// for canonical hyphenated UUID strings present in `known_uuids`.
+/// for all unique canonical hyphenated UUID strings.
 #[must_use]
-pub fn extract_uuid_references_from_text_asset(
-    path: &Path,
-    known_uuids: &HashSet<AssetUuid>,
-) -> Vec<AssetUuid> {
-    if known_uuids.is_empty() {
-        return Vec::new();
-    }
+pub fn extract_all_uuid_references_from_text_asset(path: &Path) -> Vec<AssetUuid> {
     let ext = path
         .extension()
         .and_then(|s| s.to_str())
@@ -341,7 +337,6 @@ pub fn extract_uuid_references_from_text_asset(
         }
         if let Ok(candidate) = core::str::from_utf8(slice)
             && let Ok(uuid) = AssetUuid::parse_str(candidate)
-            && known_uuids.contains(&uuid)
             && seen.insert(uuid)
         {
             found.push(uuid);
@@ -349,4 +344,20 @@ pub fn extract_uuid_references_from_text_asset(
     }
 
     found
+}
+
+/// Scans text-based engine files (`.level.ron`, `.prefab.ron`, `.tilemap.ron`, `.mat.ron`, `.rhai`)
+/// for canonical hyphenated UUID strings present in `known_uuids`.
+#[must_use]
+pub fn extract_uuid_references_from_text_asset(
+    path: &Path,
+    known_uuids: &HashSet<AssetUuid>,
+) -> Vec<AssetUuid> {
+    if known_uuids.is_empty() {
+        return Vec::new();
+    }
+    extract_all_uuid_references_from_text_asset(path)
+        .into_iter()
+        .filter(|uuid| known_uuids.contains(uuid))
+        .collect()
 }

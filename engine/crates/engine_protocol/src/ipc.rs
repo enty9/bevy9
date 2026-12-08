@@ -114,6 +114,11 @@ pub enum ClientIpcMessage {
         /// Desired presentation mode.
         mode: ViewportMode,
     },
+    /// Pauses or resumes offscreen viewport GPU readback and binary frame streaming for this client.
+    SetViewportPaused {
+        /// When `true`, pauses viewport frame capture/streaming while the viewport tab is hidden.
+        paused: bool,
+    },
     /// Requests switching the editor camera between [`ViewportCameraMode::Mode3D`] and [`ViewportCameraMode::Mode2D`].
     SetCameraMode {
         /// Desired camera navigation mode.

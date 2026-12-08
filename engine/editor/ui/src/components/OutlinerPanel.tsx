@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useImperativeHandle,
@@ -221,7 +222,7 @@ interface OutlinerMenuState {
   autoFocusSearch?: boolean;
 }
 
-export function OutlinerPanel({
+export const OutlinerPanel = memo(function OutlinerPanel({
   ref,
   roots,
   selectedGuids,
@@ -1039,4 +1040,4 @@ export function OutlinerPanel({
       />
     </div>
   );
-}
+});

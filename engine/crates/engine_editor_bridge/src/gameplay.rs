@@ -192,7 +192,9 @@ fn debug(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
 fn mixer(In(_): In<Option<Value>>, world: &mut World) -> BrpResult {
     let mixer = world.get_resource::<AudioMixer>().ok_or_else(unavailable)?;
     let audio = world.get_resource::<AudioEngine>();
-    let available = audio.is_some_and(AudioEngine::available);
+    let available = audio.is_some_and(AudioEngine::available)
+        || (world.get_resource::<AudioOptions>().is_some_and(|opts| opts.device)
+            && audio.is_some_and(|engine| !engine.device_open_failed()));
     let backend = audio
         .map(AudioEngine::backend_kind)
         .or_else(|| world.get_resource::<AudioOptions>().map(|opts| opts.backend))
@@ -235,10 +237,14 @@ fn preview(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
             resolve_clip(registry, uuid).map_err(|err| invalid(err.to_string()))
         })
         .transpose()?;
+    let audio_opts = world.get_resource::<AudioOptions>().copied();
     let mut audio = world
         .get_resource_mut::<AudioEngine>()
         .ok_or_else(unavailable)?;
     if let Some(path) = path {
+        if let Some(opts) = audio_opts {
+            audio.ensure_device_open(opts);
+        }
         audio.preview(path).map_err(BrpError::internal)?;
     } else {
         audio.stop_preview();
@@ -272,9 +278,14 @@ fn preview_emitter(In(params): In<Option<Value>>, world: &mut World) -> BrpResul
         .get_resource::<AssetRegistry>()
         .ok_or_else(unavailable)?;
     let path = resolve_clip(registry, clip).map_err(|err| invalid(err.to_string()))?;
-    world
+    let audio_opts = world.get_resource::<AudioOptions>().copied();
+    let mut audio = world
         .get_resource_mut::<AudioEngine>()
-        .ok_or_else(unavailable)?
+        .ok_or_else(unavailable)?;
+    if let Some(opts) = audio_opts {
+        audio.ensure_device_open(opts);
+    }
+    audio
         .preview_emitter(entity, &emitter, path, position)
         .map_err(BrpError::internal)?;
     Ok(json!({}))

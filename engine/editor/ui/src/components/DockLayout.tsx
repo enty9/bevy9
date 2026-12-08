@@ -61,11 +61,46 @@ export function persistLayout(state: DockLayoutState): void {
   }
 }
 
+/**
+ * Estimates initial offscreen viewport dimensions from the active dock layout and window size
+ * so `engine_runtime` can render its very first frame at the exact target resolution.
+ */
+export function estimateInitialViewportSize(
+  layout: DockLayoutState,
+  windowWidth: number,
+  windowHeight: number,
+): { width: number; height: number } {
+  const toolbarHeight = 42;
+  const vimBarHeight = 26;
+  const viewportHeaderHeight = 32;
+  const splitterSize = 5;
+  const collapsedTabWidth = 28;
+  const collapsedBottomHeight = 32;
+
+  const leftSpace = layout.leftCollapsed
+    ? collapsedTabWidth
+    : layout.leftWidth + splitterSize;
+  const rightSpace = layout.rightCollapsed
+    ? collapsedTabWidth
+    : layout.rightWidth + splitterSize;
+  const bottomSpace = layout.bottomCollapsed
+    ? collapsedBottomHeight + splitterSize
+    : layout.bottomHeight + splitterSize;
+
+  const estW = windowWidth - leftSpace - rightSpace;
+  const estH = windowHeight - toolbarHeight - vimBarHeight - bottomSpace - viewportHeaderHeight;
+
+  return {
+    width: Math.max(64, Math.min(4096, Math.round(estW > 64 ? estW : 1280))),
+    height: Math.max(64, Math.min(4096, Math.round(estH > 64 ? estH : 720))),
+  };
+}
+
 export type BottomDockTab = "content" | "console" | "profiler" | `game.${string}`;
 
 interface DockLayoutProps {
   layout: DockLayoutState;
-  onChange: (next: DockLayoutState) => void;
+  onChange: (next: DockLayoutState, options?: { transient?: boolean }) => void;
   left: ReactNode;
   center: ReactNode;
   bottomContentBrowser: ReactNode;
@@ -100,6 +135,7 @@ export function DockLayout({
     kind: DragKind;
     startCoord: number;
     startSize: number;
+    latestLayout: DockLayoutState | null;
   } | null>(null);
 
   function beginDrag(
@@ -113,6 +149,7 @@ export function DockLayout({
       kind,
       startCoord: kind === "bottom" ? event.clientY : event.clientX,
       startSize,
+      latestLayout: null,
     };
   }
 
@@ -122,34 +159,41 @@ export function DockLayout({
       return;
     }
 
+    let nextLayout: DockLayoutState;
     if (drag.kind === "left") {
       const delta = event.clientX - drag.startCoord;
-      onChange({
+      nextLayout = {
         ...layout,
         leftCollapsed: false,
         leftWidth: clamp(drag.startSize + delta, 180, 520),
-      });
+      };
     } else if (drag.kind === "right") {
       const delta = drag.startCoord - event.clientX;
-      onChange({
+      nextLayout = {
         ...layout,
         rightCollapsed: false,
         rightWidth: clamp(drag.startSize + delta, 280, 720),
-      });
+      };
     } else {
       const delta = drag.startCoord - event.clientY;
-      onChange({
+      nextLayout = {
         ...layout,
         bottomCollapsed: false,
         bottomHeight: clamp(drag.startSize + delta, 120, 460),
-      });
+      };
     }
+    drag.latestLayout = nextLayout;
+    onChange(nextLayout, { transient: true });
   }
 
   function endDrag(event: ReactPointerEvent<HTMLDivElement>) {
-    if (dragRef.current) {
+    const drag = dragRef.current;
+    if (drag) {
       if (event.currentTarget.hasPointerCapture(event.pointerId)) {
         event.currentTarget.releasePointerCapture(event.pointerId);
+      }
+      if (drag.latestLayout) {
+        persistLayout(drag.latestLayout);
       }
       dragRef.current = null;
     }

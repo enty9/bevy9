@@ -5,33 +5,86 @@ use std::{
     fs,
     path::{Component, Path, PathBuf},
     sync::{Arc, RwLock},
-    time::UNIX_EPOCH,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use bevy_ecs::resource::Resource;
 use engine_core::AssetUuid;
 use engine_protocol::{
     AssetFolderEntry, AssetImportSettings, AssetKind, AssetListParams, AssetRecord,
-    AssetRegistrySnapshot, GltfImportSettings, ImageImportSettings, TilemapImportSettings,
+    AssetRegistrySnapshot, GltfImportSettings, ImageImportSettings, SubAssetInfo,
+    TilemapImportSettings,
 };
+use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
 mod packed;
 mod tilemaps;
 
 use crate::{
+    ddc::DEFAULT_DDC_SUBDIR,
     error::AssetError,
     meta::{
-        extract_uuid_references_from_text_asset, inspect_gltf_sub_assets, is_ignored_file,
+        extract_all_uuid_references_from_text_asset, inspect_gltf_sub_assets, is_ignored_file,
         load_or_create_meta, meta_path_for, save_meta_file, vscript_graph_path_for, AssetMetaFile,
         CURRENT_META_VERSION,
     },
 };
 
+const ASSET_INDEX_CACHE_VERSION: u32 = 1;
+const ASSET_INDEX_CACHE_FILENAME: &str = "asset_index.v1.ron";
+const RACY_CLEAN_WINDOW_NS: u64 = 2_000_000_000;
+const MAX_INCREMENTAL_RESCAN_PATHS: usize = 32;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct AssetIndexCache {
+    schema_version: u32,
+    saved_at_unix_secs: u64,
+    #[serde(default)]
+    saved_at_unix_ns: u64,
+    #[serde(default)]
+    assets: HashMap<String, CachedAssetEntry>,
+    #[serde(default)]
+    scenes: HashMap<String, CachedSceneRefs>,
+}
+
+impl AssetIndexCache {
+    const fn effective_saved_at_ns(&self) -> u64 {
+        if self.saved_at_unix_ns > 0 {
+            self.saved_at_unix_ns
+        } else {
+            self.saved_at_unix_secs.saturating_mul(1_000_000_000)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CachedAssetEntry {
+    file_size: u64,
+    modified_ns: u64,
+    meta_file_size: u64,
+    meta_modified_ns: u64,
+    meta: AssetMetaFile,
+    #[serde(default)]
+    sub_assets: Vec<SubAssetInfo>,
+    #[serde(default)]
+    scanned_text_deps: Vec<AssetUuid>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CachedSceneRefs {
+    file_size: u64,
+    modified_ns: u64,
+    #[serde(default)]
+    referenced_uuids: Vec<AssetUuid>,
+}
+
 #[derive(Debug, Default)]
 struct AssetRegistryInner {
     assets_dir: PathBuf,
     scenes_dir: Option<PathBuf>,
+    index_cache_path: Option<PathBuf>,
+    index_cache: Option<AssetIndexCache>,
     folders: BTreeSet<String>,
     by_uuid: HashMap<AssetUuid, AssetRecord>,
     by_path: HashMap<String, AssetUuid>,
@@ -51,11 +104,13 @@ impl SharedAssetRegistry {
     /// Creates a new shared registry pointing at `assets_dir` and optional `scenes_dir`.
     #[must_use]
     pub fn new(assets_dir: PathBuf, scenes_dir: Option<PathBuf>) -> Self {
+        let index_cache_path = derive_default_index_cache_path(&assets_dir);
         Self {
             packed: None,
             inner: Arc::new(RwLock::new(AssetRegistryInner {
                 assets_dir,
                 scenes_dir,
+                index_cache_path,
                 ..Default::default()
             })),
         }
@@ -150,6 +205,55 @@ impl SharedAssetRegistry {
         }
     }
 
+    /// Marks every UUID in `uuids` as having a cached thumbnail on disk under a single write lock.
+    ///
+    /// Returns the number of assets newly transitioned from `has_thumbnail == false` to `true`.
+    pub fn set_has_thumbnails_batch(&self, uuids: &[AssetUuid]) -> usize {
+        if uuids.is_empty() {
+            return 0;
+        }
+        let Ok(mut guard) = self.inner.write() else {
+            return 0;
+        };
+        let mut newly_marked = 0usize;
+        for &uuid in uuids {
+            guard.cached_thumbnails.insert(uuid);
+            if let Some(record) = guard.by_uuid.get_mut(&uuid)
+                && !record.has_thumbnail
+            {
+                record.has_thumbnail = true;
+                newly_marked += 1;
+            }
+        }
+        newly_marked
+    }
+
+    /// Invokes `f` for every indexed [`AssetRecord`] and its resolved absolute path under a single read lock.
+    pub fn for_each_asset(&self, mut f: impl FnMut(&AssetRecord, PathBuf)) {
+        if self.packed.is_some() {
+            let items: Vec<(AssetRecord, AssetUuid)> = match self.inner.read() {
+                Ok(guard) => guard
+                    .by_uuid
+                    .values()
+                    .map(|rec| (rec.clone(), rec.uuid))
+                    .collect(),
+                Err(_) => return,
+            };
+            for (rec, uuid) in items {
+                if let Some(abs) = self.resolve_abs_path(uuid) {
+                    f(&rec, abs);
+                }
+            }
+            return;
+        }
+        if let Ok(guard) = self.inner.read() {
+            for rec in guard.by_uuid.values() {
+                let abs = guard.assets_dir.join(Path::new(&rec.relative_path));
+                f(rec, abs);
+            }
+        }
+    }
+
     /// Returns reverse dependents (asset UUIDs + scene descriptions) referencing `uuid`.
     #[must_use]
     pub fn describe_dependents(&self, uuid: AssetUuid) -> Vec<String> {
@@ -182,6 +286,10 @@ pub struct ScanReport {
     pub modified_paths: Vec<String>,
     /// Whether any asset was added, removed, or modified compared to the previous index state.
     pub changed: bool,
+    /// Number of assets served directly from the persistent index cache without hashing or sidecar I/O.
+    pub cache_hits: usize,
+    /// Number of assets hashed/re-indexed from disk during this scan.
+    pub hashed_files: usize,
 }
 
 /// ECS resource maintaining the active project asset index, sidecars, dependencies, and change notifications.
@@ -233,6 +341,28 @@ impl AssetRegistry {
     #[must_use]
     pub fn assets_dir(&self) -> PathBuf {
         self.shared.assets_dir()
+    }
+
+    /// Overrides the persistent asset index cache file path (`asset_index.v1.ron`).
+    pub fn set_index_cache_path(&mut self, path: PathBuf) {
+        if let Ok(mut guard) = self.shared.inner.write() {
+            guard.index_cache_path = Some(path);
+        }
+    }
+
+    /// Returns the configured persistent asset index cache file path, if any.
+    #[must_use]
+    pub fn index_cache_path(&self) -> Option<PathBuf> {
+        self.shared
+            .inner
+            .read()
+            .ok()
+            .and_then(|g| g.index_cache_path.clone())
+    }
+
+    /// Invokes `f` for every indexed [`AssetRecord`] and its resolved absolute path under a single read lock.
+    pub fn for_each_asset(&self, f: impl FnMut(&AssetRecord, PathBuf)) {
+        self.shared.for_each_asset(f);
     }
 
     /// Resolves `uuid` to a relative asset path inside `assets/`.
@@ -306,7 +436,15 @@ impl AssetRegistry {
         if self.shared.is_packed() {
             return Err(AssetError::InvalidData("cannot scan a mounted package".into()));
         }
-        let (assets_dir, scenes_dir, previous_hashes, previous_keys) = {
+        let (
+            assets_dir,
+            scenes_dir,
+            cache_path,
+            in_memory_cache,
+            previous_hashes,
+            previous_keys,
+            existing_thumbnails,
+        ) = {
             let guard = self
                 .shared
                 .inner
@@ -325,8 +463,11 @@ impl AssetRegistry {
             (
                 guard.assets_dir.clone(),
                 guard.scenes_dir.clone(),
+                guard.index_cache_path.clone(),
+                guard.index_cache.clone(),
                 hashes,
                 keys,
+                guard.cached_thumbnails.clone(),
             )
         };
 
@@ -335,18 +476,20 @@ impl AssetRegistry {
             source,
         })?;
 
-        let mut folders = BTreeSet::new();
-        let mut by_uuid = HashMap::new();
-        let mut by_path = HashMap::new();
-        let mut modified_paths = Vec::new();
-        let mut modified_uuids = Vec::new();
+        let (loaded_from_disk, prev_cache) = match in_memory_cache {
+            Some(mem) => (true, mem),
+            None => match cache_path.as_deref().and_then(load_index_cache) {
+                Some(disk) => (true, disk),
+                None => (false, AssetIndexCache::default()),
+            },
+        };
+        let prev_saved_at_ns = prev_cache.effective_saved_at_ns();
+        let prev_cache_assets_len = prev_cache.assets.len();
+        let prev_cache_scenes_len = prev_cache.scenes.len();
+        let (_, scan_start_ns) = now_unix_ns();
 
-        let existing_thumbnails: HashSet<AssetUuid> = self
-            .shared
-            .inner
-            .read()
-            .map(|g| g.cached_thumbnails.clone())
-            .unwrap_or_default();
+        let mut folders = BTreeSet::new();
+        let mut discovered_assets: Vec<(String, PathBuf)> = Vec::new();
 
         for entry in WalkDir::new(&assets_dir)
             .follow_links(false)
@@ -373,91 +516,95 @@ impl AssetRegistry {
             if !entry.file_type().is_file() || is_ignored_file(path) {
                 continue;
             }
+            discovered_assets.push((rel_norm, path.to_path_buf()));
+        }
+        discovered_assets.sort_by(|a, b| a.0.cmp(&b.0));
 
-            let (meta, _meta_written) = load_or_create_meta(path)?;
-            let fs_meta = fs::metadata(path).map_err(|source| AssetError::Io {
-                path: path.to_path_buf(),
+        let mut resolved_entries: HashMap<String, CachedAssetEntry> =
+            HashMap::with_capacity(discovered_assets.len());
+        let mut dirty_assets: Vec<(String, PathBuf)> = Vec::new();
+        let mut cache_hits = 0usize;
+
+        for (rel_norm, abs_path) in discovered_assets {
+            let fs_meta = fs::metadata(&abs_path).map_err(|source| AssetError::Io {
+                path: abs_path.clone(),
                 source,
             })?;
-            let modified_ms = fs_meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map_or(0, |d| d.as_millis() as u64);
+            let file_size = fs_meta.len();
+            let modified_ns = file_mtime_ns(&fs_meta);
 
-            let sub_assets = if meta.kind == AssetKind::GltfModel {
-                inspect_gltf_sub_assets(path)
+            if let Some(cached) = prev_cache.assets.get(&rel_norm)
+                && cached.file_size == file_size
+                && cached.modified_ns == modified_ns
+                && is_mtime_racy_clean_safe(modified_ns, prev_saved_at_ns, scan_start_ns)
+                && let Ok(meta_fs) = fs::metadata(meta_path_for(&abs_path))
+                && meta_fs.len() == cached.meta_file_size
+                && file_mtime_ns(&meta_fs) == cached.meta_modified_ns
+                && is_mtime_racy_clean_safe(
+                    cached.meta_modified_ns,
+                    prev_saved_at_ns,
+                    scan_start_ns,
+                )
+            {
+                resolved_entries.insert(rel_norm, cached.clone());
+                cache_hits += 1;
             } else {
-                Vec::new()
-            };
+                dirty_assets.push((rel_norm, abs_path));
+            }
+        }
 
-            let name = path
+        let hashed_files = dirty_assets.len();
+        let inspected_dirty = inspect_dirty_assets_parallel(dirty_assets)?;
+        for (rel_norm, entry) in inspected_dirty {
+            resolved_entries.insert(rel_norm, entry);
+        }
+
+        let mut by_uuid = HashMap::with_capacity(resolved_entries.len());
+        let mut by_path = HashMap::with_capacity(resolved_entries.len());
+        let mut modified_paths = Vec::new();
+        let mut modified_uuids = Vec::new();
+
+        for (rel_norm, entry) in &resolved_entries {
+            let name = Path::new(rel_norm)
                 .file_name()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_else(|| rel_norm.clone());
 
             let hash_changed = previous_hashes
-                .get(&meta.uuid)
-                .is_some_and(|prev| prev != &meta.source_hash);
+                .get(&entry.meta.uuid)
+                .is_some_and(|prev| prev != &entry.meta.source_hash);
             if hash_changed {
                 modified_paths.push(rel_norm.clone());
-                modified_uuids.push(meta.uuid);
+                modified_uuids.push(entry.meta.uuid);
             }
 
-            let has_thumbnail = existing_thumbnails.contains(&meta.uuid) && !hash_changed;
+            let has_thumbnail = existing_thumbnails.contains(&entry.meta.uuid) && !hash_changed;
+            let modified_ms = entry.modified_ns / 1_000_000;
 
             let record = AssetRecord {
-                uuid: meta.uuid,
+                uuid: entry.meta.uuid,
                 relative_path: rel_norm.clone(),
                 name,
-                kind: meta.kind,
-                file_size: fs_meta.len(),
+                kind: entry.meta.kind,
+                file_size: entry.file_size,
                 modified_ms,
-                source_hash: meta.source_hash,
-                tags: meta.tags,
-                dependencies: meta.dependencies,
+                source_hash: entry.meta.source_hash.clone(),
+                tags: entry.meta.tags.clone(),
+                dependencies: entry.meta.dependencies.clone(),
                 dependents: Vec::new(),
-                sub_assets,
-                import_settings: meta.import_settings,
+                sub_assets: entry.sub_assets.clone(),
+                import_settings: entry.meta.import_settings.clone(),
                 has_thumbnail,
             };
 
-            by_path.insert(rel_norm, meta.uuid);
-            by_uuid.insert(meta.uuid, record);
+            by_path.insert(rel_norm.clone(), entry.meta.uuid);
+            by_uuid.insert(entry.meta.uuid, record);
         }
 
-        // Compute outgoing + reverse dependencies across assets_dir and external scenes_dir.
-        let known_uuids: HashSet<AssetUuid> = by_uuid.keys().copied().collect();
-        let mut dependents_by_uuid: HashMap<AssetUuid, BTreeSet<AssetUuid>> = HashMap::new();
+        // Scan external scenes_dir with persistent mtime/size cache + parallel dirty reads.
+        let mut resolved_scenes: HashMap<String, CachedSceneRefs> = HashMap::new();
+        let mut dirty_scenes: Vec<(String, PathBuf)> = Vec::new();
 
-        let asset_uuids: Vec<AssetUuid> = by_uuid.keys().copied().collect();
-        for asset_uuid in asset_uuids {
-            let rel_path = by_uuid[&asset_uuid].relative_path.clone();
-            let abs_path = assets_dir.join(Path::new(&rel_path));
-            let mut deps: BTreeSet<AssetUuid> = by_uuid[&asset_uuid]
-                .dependencies
-                .iter()
-                .copied()
-                .filter(|d| *d != asset_uuid && known_uuids.contains(d))
-                .collect();
-            for scanned_dep in extract_uuid_references_from_text_asset(&abs_path, &known_uuids) {
-                if scanned_dep != asset_uuid {
-                    deps.insert(scanned_dep);
-                }
-            }
-            let dep_vec: Vec<AssetUuid> = deps.iter().copied().collect();
-            for dep in &dep_vec {
-                dependents_by_uuid
-                    .entry(*dep)
-                    .or_default()
-                    .insert(asset_uuid);
-            }
-            if let Some(rec) = by_uuid.get_mut(&asset_uuid) {
-                rec.dependencies = dep_vec;
-            }
-        }
-
-        let mut external_dependents_by_uuid: HashMap<AssetUuid, Vec<String>> = HashMap::new();
         if let Some(scenes_root) = scenes_dir.as_ref()
             && scenes_root.exists()
         {
@@ -470,29 +617,35 @@ impl AssetRegistry {
                 if !entry.file_type().is_file() || is_ignored_file(path) {
                     continue;
                 }
-                let refs = extract_uuid_references_from_text_asset(path, &known_uuids);
-                if refs.is_empty() {
-                    continue;
-                }
                 let label = path
                     .strip_prefix(scenes_root)
                     .map(normalize_rel_path)
                     .unwrap_or_else(|_| path.display().to_string());
-                let scene_label = format!("scene:{label}");
-                for ref_uuid in refs {
-                    external_dependents_by_uuid
-                        .entry(ref_uuid)
-                        .or_default()
-                        .push(scene_label.clone());
+                let Ok(fs_meta) = fs::metadata(path) else {
+                    continue;
+                };
+                let file_size = fs_meta.len();
+                let modified_ns = file_mtime_ns(&fs_meta);
+
+                if let Some(cached) = prev_cache.scenes.get(&label)
+                    && cached.file_size == file_size
+                    && cached.modified_ns == modified_ns
+                    && is_mtime_racy_clean_safe(modified_ns, prev_saved_at_ns, scan_start_ns)
+                {
+                    resolved_scenes.insert(label, cached.clone());
+                } else {
+                    dirty_scenes.push((label, path.to_path_buf()));
                 }
             }
         }
 
-        for (&uuid, deps) in &dependents_by_uuid {
-            if let Some(rec) = by_uuid.get_mut(&uuid) {
-                rec.dependents = deps.iter().copied().collect();
-            }
+        let dirty_scenes_count = dirty_scenes.len();
+        for (label, refs) in inspect_dirty_scenes_parallel(dirty_scenes) {
+            resolved_scenes.insert(label, refs);
         }
+
+        let (dependents_by_uuid, external_dependents_by_uuid) =
+            rebuild_dependency_graphs(&mut by_uuid, &resolved_entries, &resolved_scenes);
 
         let current_keys: HashMap<AssetUuid, String> = by_uuid
             .iter()
@@ -505,6 +658,34 @@ impl AssetRegistry {
         let changed = previous_keys != current_keys || previous_hashes != current_hashes;
         let total_assets = by_uuid.len();
 
+        let (saved_at_unix_secs, saved_at_unix_ns) = now_unix_ns();
+        let need_persist = !loaded_from_disk
+            || hashed_files > 0
+            || dirty_scenes_count > 0
+            || changed
+            || resolved_entries.len() != prev_cache_assets_len
+            || resolved_scenes.len() != prev_cache_scenes_len;
+
+        let next_cache = AssetIndexCache {
+            schema_version: ASSET_INDEX_CACHE_VERSION,
+            saved_at_unix_secs: if need_persist {
+                saved_at_unix_secs
+            } else {
+                prev_cache.saved_at_unix_secs
+            },
+            saved_at_unix_ns: if need_persist {
+                saved_at_unix_ns
+            } else {
+                prev_saved_at_ns
+            },
+            assets: resolved_entries,
+            scenes: resolved_scenes,
+        };
+
+        if need_persist && let Some(ref path) = cache_path {
+            save_index_cache(path, &next_cache);
+        }
+
         {
             let mut guard = self
                 .shared
@@ -516,6 +697,7 @@ impl AssetRegistry {
             guard.by_path = by_path;
             guard.dependents_by_uuid = dependents_by_uuid;
             guard.external_dependents_by_uuid = external_dependents_by_uuid;
+            guard.index_cache = Some(next_cache);
             for uuid in &modified_uuids {
                 guard.cached_thumbnails.remove(uuid);
             }
@@ -534,6 +716,265 @@ impl AssetRegistry {
             total_assets,
             modified_paths,
             changed,
+            cache_hits,
+            hashed_files,
+        })
+    }
+
+    /// Incrementally rescans a bounded list of modified or newly created file paths without walking
+    /// or hashing untouched project assets.
+    ///
+    /// Automatically falls back to [`Self::scan_all`] when `paths` exceeds 32 entries, contains
+    /// directories, deleted files, UUID relocations, or when no initial scan has been performed yet.
+    pub fn rescan_paths(&mut self, paths: &[PathBuf]) -> Result<ScanReport, AssetError> {
+        if self.shared.is_packed() {
+            return Err(AssetError::InvalidData("cannot scan a mounted package".into()));
+        }
+        if paths.is_empty() {
+            let total_assets = self
+                .shared
+                .inner
+                .read()
+                .map_or(0, |guard| guard.by_uuid.len());
+            return Ok(ScanReport {
+                total_assets,
+                modified_paths: Vec::new(),
+                changed: false,
+                cache_hits: total_assets,
+                hashed_files: 0,
+            });
+        }
+        if paths.len() > MAX_INCREMENTAL_RESCAN_PATHS {
+            return self.scan_all();
+        }
+
+        let (assets_dir, scenes_dir, cache_path, has_cache) = {
+            let guard = self
+                .shared
+                .inner
+                .read()
+                .map_err(|_| AssetError::InvalidData("AssetRegistry lock poisoned".to_owned()))?;
+            (
+                guard.assets_dir.clone(),
+                guard.scenes_dir.clone(),
+                guard.index_cache_path.clone(),
+                guard.index_cache.is_some(),
+            )
+        };
+        if !has_cache {
+            return self.scan_all();
+        }
+
+        let canonical_assets = fs::canonicalize(&assets_dir).ok();
+        let canonical_scenes = scenes_dir
+            .as_ref()
+            .and_then(|dir| fs::canonicalize(dir).ok());
+
+        let mut asset_targets: HashMap<String, PathBuf> = HashMap::new();
+        let mut scene_targets: HashMap<String, PathBuf> = HashMap::new();
+
+        for raw_path in paths {
+            if let Some(rel) = strip_under_root(raw_path, &assets_dir, canonical_assets.as_deref())
+            {
+                let rel_norm = normalize_rel_path(&rel);
+                if rel_norm.is_empty() || should_skip_walk_entry(raw_path, &assets_dir) {
+                    continue;
+                }
+                if !raw_path.exists() || raw_path.is_dir() {
+                    return self.scan_all();
+                }
+                if is_ignored_file(raw_path) || !raw_path.is_file() {
+                    continue;
+                }
+                asset_targets.insert(rel_norm, assets_dir.join(&rel));
+            } else if let Some(scenes_root) = scenes_dir.as_ref()
+                && let Some(rel) =
+                    strip_under_root(raw_path, scenes_root, canonical_scenes.as_deref())
+            {
+                let label = normalize_rel_path(&rel);
+                if label.is_empty() {
+                    continue;
+                }
+                if !raw_path.exists() || raw_path.is_dir() {
+                    return self.scan_all();
+                }
+                if is_ignored_file(raw_path) || !raw_path.is_file() {
+                    continue;
+                }
+                scene_targets.insert(label, scenes_root.join(&rel));
+            }
+        }
+
+        if asset_targets.is_empty() && scene_targets.is_empty() {
+            let total_assets = self
+                .shared
+                .inner
+                .read()
+                .map_or(0, |guard| guard.by_uuid.len());
+            return Ok(ScanReport {
+                total_assets,
+                modified_paths: Vec::new(),
+                changed: false,
+                cache_hits: total_assets,
+                hashed_files: 0,
+            });
+        }
+
+        let mut dirty_assets: Vec<(String, PathBuf)> = asset_targets.into_iter().collect();
+        dirty_assets.sort_by(|a, b| a.0.cmp(&b.0));
+        let hashed_files = dirty_assets.len();
+        let inspected_assets = inspect_dirty_assets_parallel(dirty_assets)?;
+
+        let mut dirty_scenes: Vec<(String, PathBuf)> = scene_targets.into_iter().collect();
+        dirty_scenes.sort_by(|a, b| a.0.cmp(&b.0));
+        let inspected_scenes = inspect_dirty_scenes_parallel(dirty_scenes);
+
+        let mut modified_paths = Vec::new();
+        let mut modified_uuids = Vec::new();
+        let mut changed = false;
+        let mut needs_full_fallback = false;
+        let mut total_assets = 0usize;
+        let mut cache_hits = 0usize;
+        let mut persist_snapshot: Option<AssetIndexCache> = None;
+
+        {
+            let mut guard = self
+                .shared
+                .inner
+                .write()
+                .map_err(|_| AssetError::InvalidData("AssetRegistry lock poisoned".to_owned()))?;
+
+            // Detect UUID collision across paths (e.g. external move/copy) and fall back cleanly.
+            for (rel_norm, entry) in &inspected_assets {
+                if let Some(existing) = guard.by_uuid.get(&entry.meta.uuid)
+                    && &existing.relative_path != rel_norm
+                {
+                    needs_full_fallback = true;
+                    break;
+                }
+            }
+
+            if !needs_full_fallback {
+                let mut cache = guard.index_cache.take().unwrap_or_default();
+                let (saved_secs, saved_ns) = now_unix_ns();
+                cache.schema_version = ASSET_INDEX_CACHE_VERSION;
+                cache.saved_at_unix_secs = saved_secs;
+                cache.saved_at_unix_ns = saved_ns;
+
+                for (rel_norm, entry) in inspected_assets {
+                    // Ensure parent directories of newly added files appear in `folders`.
+                    let mut parent = Path::new(&rel_norm).parent();
+                    while let Some(dir) = parent {
+                        let norm = normalize_rel_path(dir);
+                        if norm.is_empty() {
+                            break;
+                        }
+                        guard.folders.insert(norm);
+                        parent = dir.parent();
+                    }
+
+                    // If this path previously held a different UUID, retire the old UUID entry.
+                    if let Some(&old_uuid) = guard.by_path.get(&rel_norm)
+                        && old_uuid != entry.meta.uuid
+                    {
+                        guard.by_uuid.remove(&old_uuid);
+                        guard.cached_thumbnails.remove(&old_uuid);
+                        changed = true;
+                    }
+
+                    let prev_hash = guard
+                        .by_uuid
+                        .get(&entry.meta.uuid)
+                        .map(|r| r.source_hash.clone());
+                    let is_new = prev_hash.is_none();
+                    let hash_changed = prev_hash
+                        .as_deref()
+                        .is_some_and(|prev| prev != entry.meta.source_hash);
+
+                    if hash_changed {
+                        modified_paths.push(rel_norm.clone());
+                        modified_uuids.push(entry.meta.uuid);
+                        guard.cached_thumbnails.remove(&entry.meta.uuid);
+                        changed = true;
+                    } else if is_new {
+                        changed = true;
+                    }
+
+                    let has_thumbnail =
+                        guard.cached_thumbnails.contains(&entry.meta.uuid) && !hash_changed;
+                    let name = Path::new(&rel_norm)
+                        .file_name()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| rel_norm.clone());
+                    let modified_ms = entry.modified_ns / 1_000_000;
+
+                    let record = AssetRecord {
+                        uuid: entry.meta.uuid,
+                        relative_path: rel_norm.clone(),
+                        name,
+                        kind: entry.meta.kind,
+                        file_size: entry.file_size,
+                        modified_ms,
+                        source_hash: entry.meta.source_hash.clone(),
+                        tags: entry.meta.tags.clone(),
+                        dependencies: entry.meta.dependencies.clone(),
+                        dependents: Vec::new(),
+                        sub_assets: entry.sub_assets.clone(),
+                        import_settings: entry.meta.import_settings.clone(),
+                        has_thumbnail,
+                    };
+
+                    if !changed
+                        && let Some(prev_rec) = guard.by_uuid.get(&entry.meta.uuid)
+                        && (prev_rec.tags != record.tags
+                            || prev_rec.import_settings != record.import_settings)
+                    {
+                        changed = true;
+                    }
+
+                    guard.by_path.insert(rel_norm.clone(), entry.meta.uuid);
+                    guard.by_uuid.insert(entry.meta.uuid, record);
+                    cache.assets.insert(rel_norm, entry);
+                }
+
+                for (label, refs) in inspected_scenes {
+                    cache.scenes.insert(label, refs);
+                }
+
+                let (dependents_by_uuid, external_dependents_by_uuid) =
+                    rebuild_dependency_graphs(&mut guard.by_uuid, &cache.assets, &cache.scenes);
+                guard.dependents_by_uuid = dependents_by_uuid;
+                guard.external_dependents_by_uuid = external_dependents_by_uuid;
+                total_assets = guard.by_uuid.len();
+                cache_hits = total_assets.saturating_sub(hashed_files);
+                persist_snapshot = Some(cache.clone());
+                guard.index_cache = Some(cache);
+            }
+        }
+
+        if needs_full_fallback {
+            return self.scan_all();
+        }
+
+        if let (Some(path), Some(cache)) = (cache_path.as_deref(), persist_snapshot.as_ref()) {
+            save_index_cache(path, cache);
+        }
+
+        for uuid in modified_uuids {
+            if !self.reimport_uuids.contains(&uuid) {
+                self.reimport_uuids.push(uuid);
+            }
+        }
+        if changed {
+            self.bump_dirty();
+        }
+
+        Ok(ScanReport {
+            total_assets,
+            modified_paths,
+            changed,
+            cache_hits,
+            hashed_files,
         })
     }
 
@@ -777,7 +1218,7 @@ impl AssetRegistry {
             import_settings,
         };
         save_meta_file(&abs_path, &meta)?;
-        self.scan_all()?;
+        self.rescan_paths(&[abs_path])?;
         if !self.reimport_uuids.contains(&uuid) {
             self.reimport_uuids.push(uuid);
         }
@@ -915,4 +1356,308 @@ fn move_file_with_fallback(from: &Path, to: &Path) -> Result<(), AssetError> {
         path: from.to_path_buf(),
         source,
     })
+}
+
+fn derive_default_index_cache_path(assets_dir: &Path) -> Option<PathBuf> {
+    let is_named_assets = assets_dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .is_some_and(|name| name == "assets");
+    let root = if is_named_assets {
+        let parent = assets_dir.parent()?;
+        if parent.as_os_str().is_empty() {
+            PathBuf::from(".")
+        } else {
+            parent.to_path_buf()
+        }
+    } else {
+        assets_dir.to_path_buf()
+    };
+    Some(root.join(DEFAULT_DDC_SUBDIR).join(ASSET_INDEX_CACHE_FILENAME))
+}
+
+fn now_unix_ns() -> (u64, u64) {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or((0, 0), |d| {
+        let nanos = u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
+        (d.as_secs(), nanos)
+    })
+}
+
+fn file_mtime_ns(meta: &fs::Metadata) -> u64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
+}
+
+const fn is_mtime_racy_clean_safe(mtime_ns: u64, saved_at_ns: u64, now_ns: u64) -> bool {
+    mtime_ns > 0
+        && mtime_ns.saturating_add(RACY_CLEAN_WINDOW_NS) <= saved_at_ns
+        && mtime_ns.saturating_add(RACY_CLEAN_WINDOW_NS) <= now_ns
+}
+
+fn load_index_cache(path: &Path) -> Option<AssetIndexCache> {
+    let raw = fs::read_to_string(path).ok()?;
+    let cache: AssetIndexCache = ron::de::from_str(&raw).ok()?;
+    (cache.schema_version == ASSET_INDEX_CACHE_VERSION).then_some(cache)
+}
+
+fn save_index_cache(path: &Path, cache: &AssetIndexCache) {
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    if let Err(err) = fs::create_dir_all(parent) {
+        tracing::debug!(
+            path = %parent.display(),
+            error = %err,
+            "skipping asset index cache persistence (cache directory not writable)"
+        );
+        return;
+    }
+    let encoded = match ron::ser::to_string(cache) {
+        Ok(encoded) => encoded,
+        Err(err) => {
+            tracing::warn!(
+                path = %path.display(),
+                error = %err,
+                "failed to serialize asset index cache"
+            );
+            return;
+        }
+    };
+    let tmp_name = format!(
+        "{}.{}.tmp",
+        ASSET_INDEX_CACHE_FILENAME,
+        std::process::id()
+    );
+    let tmp_path = parent.join(tmp_name);
+    if fs::write(&tmp_path, &encoded).is_ok() {
+        if fs::rename(&tmp_path, path).is_err() {
+            let _ = fs::remove_file(&tmp_path);
+            let _ = fs::write(path, &encoded);
+        }
+    } else {
+        let _ = fs::write(path, &encoded);
+    }
+}
+
+fn inspect_single_asset(abs_path: &Path) -> Result<CachedAssetEntry, AssetError> {
+    let (meta, _meta_written) = load_or_create_meta(abs_path)?;
+    let fs_meta = fs::metadata(abs_path).map_err(|source| AssetError::Io {
+        path: abs_path.to_path_buf(),
+        source,
+    })?;
+    let meta_fs = fs::metadata(meta_path_for(abs_path)).ok();
+    let sub_assets = if meta.kind == AssetKind::GltfModel {
+        inspect_gltf_sub_assets(abs_path)
+    } else {
+        Vec::new()
+    };
+    let scanned_text_deps = extract_all_uuid_references_from_text_asset(abs_path);
+
+    Ok(CachedAssetEntry {
+        file_size: fs_meta.len(),
+        modified_ns: file_mtime_ns(&fs_meta),
+        meta_file_size: meta_fs.as_ref().map_or(0, fs::Metadata::len),
+        meta_modified_ns: meta_fs.as_ref().map_or(0, file_mtime_ns),
+        meta,
+        sub_assets,
+        scanned_text_deps,
+    })
+}
+
+fn inspect_dirty_assets_parallel(
+    items: Vec<(String, PathBuf)>,
+) -> Result<Vec<(String, CachedAssetEntry)>, AssetError> {
+    if items.is_empty() {
+        return Ok(Vec::new());
+    }
+    if items.len() == 1 {
+        let (rel, abs) = items.into_iter().next().unwrap();
+        let entry = inspect_single_asset(&abs)?;
+        return Ok(vec![(rel, entry)]);
+    }
+
+    let worker_count = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .min(8)
+        .min(items.len());
+    if worker_count <= 1 {
+        let mut out = Vec::with_capacity(items.len());
+        for (rel, abs) in items {
+            out.push((rel, inspect_single_asset(&abs)?));
+        }
+        return Ok(out);
+    }
+
+    let chunk_size = items.len().div_ceil(worker_count);
+    let mut results = Vec::with_capacity(items.len());
+    std::thread::scope(|scope| -> Result<(), AssetError> {
+        let mut handles = Vec::with_capacity(worker_count);
+        for chunk in items.chunks(chunk_size) {
+            handles.push(scope.spawn(move || {
+                let mut local = Vec::with_capacity(chunk.len());
+                for (rel, abs) in chunk {
+                    local.push((rel.clone(), inspect_single_asset(abs)?));
+                }
+                Ok::<Vec<(String, CachedAssetEntry)>, AssetError>(local)
+            }));
+        }
+        for handle in handles {
+            let local = handle
+                .join()
+                .map_err(|_| AssetError::InvalidData("asset scan worker panicked".to_owned()))??;
+            results.extend(local);
+        }
+        Ok(())
+    })?;
+    Ok(results)
+}
+
+fn inspect_single_scene(abs_path: &Path) -> Option<CachedSceneRefs> {
+    let fs_meta = fs::metadata(abs_path).ok()?;
+    let referenced_uuids = extract_all_uuid_references_from_text_asset(abs_path);
+    Some(CachedSceneRefs {
+        file_size: fs_meta.len(),
+        modified_ns: file_mtime_ns(&fs_meta),
+        referenced_uuids,
+    })
+}
+
+fn inspect_dirty_scenes_parallel(items: Vec<(String, PathBuf)>) -> Vec<(String, CachedSceneRefs)> {
+    if items.is_empty() {
+        return Vec::new();
+    }
+    if items.len() == 1 {
+        let (label, abs) = items.into_iter().next().unwrap();
+        return inspect_single_scene(&abs)
+            .map(|refs| vec![(label, refs)])
+            .unwrap_or_default();
+    }
+
+    let worker_count = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .min(8)
+        .min(items.len());
+    if worker_count <= 1 {
+        return items
+            .into_iter()
+            .filter_map(|(label, abs)| inspect_single_scene(&abs).map(|r| (label, r)))
+            .collect();
+    }
+
+    let chunk_size = items.len().div_ceil(worker_count);
+    let mut results = Vec::with_capacity(items.len());
+    std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(worker_count);
+        for chunk in items.chunks(chunk_size) {
+            handles.push(scope.spawn(move || {
+                let mut local = Vec::with_capacity(chunk.len());
+                for (label, abs) in chunk {
+                    if let Some(refs) = inspect_single_scene(abs) {
+                        local.push((label.clone(), refs));
+                    }
+                }
+                local
+            }));
+        }
+        for handle in handles {
+            if let Ok(local) = handle.join() {
+                results.extend(local);
+            }
+        }
+    });
+    results
+}
+
+fn rebuild_dependency_graphs(
+    by_uuid: &mut HashMap<AssetUuid, AssetRecord>,
+    assets_cache: &HashMap<String, CachedAssetEntry>,
+    scenes_cache: &HashMap<String, CachedSceneRefs>,
+) -> (
+    HashMap<AssetUuid, BTreeSet<AssetUuid>>,
+    HashMap<AssetUuid, Vec<String>>,
+) {
+    let known_uuids: HashSet<AssetUuid> = by_uuid.keys().copied().collect();
+    let mut dependents_by_uuid: HashMap<AssetUuid, BTreeSet<AssetUuid>> = HashMap::new();
+
+    for rec in by_uuid.values_mut() {
+        rec.dependents.clear();
+    }
+
+    let asset_uuids: Vec<AssetUuid> = by_uuid.keys().copied().collect();
+    for asset_uuid in asset_uuids {
+        let rel_path = by_uuid[&asset_uuid].relative_path.clone();
+        let mut deps: BTreeSet<AssetUuid> = assets_cache
+            .get(&rel_path)
+            .map(|cached| cached.meta.dependencies.as_slice())
+            .unwrap_or(&[])
+            .iter()
+            .copied()
+            .filter(|d| *d != asset_uuid && known_uuids.contains(d))
+            .collect();
+        if let Some(cached) = assets_cache.get(&rel_path) {
+            for &scanned_dep in &cached.scanned_text_deps {
+                if scanned_dep != asset_uuid && known_uuids.contains(&scanned_dep) {
+                    deps.insert(scanned_dep);
+                }
+            }
+        }
+        let dep_vec: Vec<AssetUuid> = deps.iter().copied().collect();
+        for dep in &dep_vec {
+            dependents_by_uuid
+                .entry(*dep)
+                .or_default()
+                .insert(asset_uuid);
+        }
+        if let Some(rec) = by_uuid.get_mut(&asset_uuid) {
+            rec.dependencies = dep_vec;
+        }
+    }
+
+    let mut external_dependents_by_uuid: HashMap<AssetUuid, Vec<String>> = HashMap::new();
+    let mut scene_labels: Vec<&String> = scenes_cache.keys().collect();
+    scene_labels.sort();
+    for label in scene_labels {
+        let Some(scene_refs) = scenes_cache.get(label) else {
+            continue;
+        };
+        if scene_refs.referenced_uuids.is_empty() {
+            continue;
+        }
+        let scene_label = format!("scene:{label}");
+        for &ref_uuid in &scene_refs.referenced_uuids {
+            if known_uuids.contains(&ref_uuid) {
+                external_dependents_by_uuid
+                    .entry(ref_uuid)
+                    .or_default()
+                    .push(scene_label.clone());
+            }
+        }
+    }
+
+    for (&uuid, deps) in &dependents_by_uuid {
+        if let Some(rec) = by_uuid.get_mut(&uuid) {
+            rec.dependents = deps.iter().copied().collect();
+        }
+    }
+
+    (dependents_by_uuid, external_dependents_by_uuid)
+}
+
+fn strip_under_root(path: &Path, root: &Path, canonical_root: Option<&Path>) -> Option<PathBuf> {
+    if let Ok(rel) = path.strip_prefix(root) {
+        return Some(rel.to_path_buf());
+    }
+    if let Some(canon_root) = canonical_root {
+        if let Ok(rel) = path.strip_prefix(canon_root) {
+            return Some(rel.to_path_buf());
+        }
+        if let Ok(canon_path) = fs::canonicalize(path)
+            && let Ok(rel) = canon_path.strip_prefix(canon_root)
+        {
+            return Some(rel.to_path_buf());
+        }
+    }
+    None
 }

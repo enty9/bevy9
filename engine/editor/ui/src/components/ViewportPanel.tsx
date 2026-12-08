@@ -1,4 +1,5 @@
 import {
+  memo,
   useEffect,
   useRef,
   useState,
@@ -25,6 +26,7 @@ import {
 } from "../lib/assetDrag";
 import type { IpcConnectionState } from "../protocol/ipcClient";
 import type { BrpClient } from "../protocol/brpClient";
+import type { EngineHostState } from "../lib/tauriBridge";
 import { RenderViewportControls } from "./RenderViewportControls";
 import type {
   AssetRecord,
@@ -44,6 +46,8 @@ export type FrameSubscriber = (listener: (frame: DecodedViewportFrame) => void) 
 
 interface ViewportPanelProps {
   sceneName: string;
+  projectName?: string;
+  hostState?: EngineHostState;
   brpClient: BrpClient | null;
   viewportMode: ViewportMode;
   cameraMode: ViewportCameraMode;
@@ -100,8 +104,10 @@ function mapPointerButton(button: number): PointerButtonCode | null {
   }
 }
 
-export function ViewportPanel({
+export const ViewportPanel = memo(function ViewportPanel({
   sceneName,
+  projectName,
+  hostState,
   brpClient,
   viewportMode,
   cameraMode,
@@ -131,6 +137,9 @@ export function ViewportPanel({
   const isPaused = pieState.state === "paused";
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const ctxCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const ctxRef = useRef<CanvasRenderingContext2D | null>(null);
+  const frameRafRef = useRef<number | null>(null);
   const snapMenuRef = useRef<HTMLDivElement | null>(null);
   const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
   const pendingMoveRef = useRef<{ x: number; y: number; dx: number; dy: number } | null>(null);
@@ -314,57 +323,85 @@ export function ViewportPanel({
     });
   }
 
-  // Subscribe to direct frame callbacks and paint inside requestAnimationFrame.
+  useEffect(() => {
+    if (hostState === "starting" || hostState === "stopped" || hostState === "crashed") {
+      receivedOnceRef.current = false;
+      latestFrameRef.current = null;
+      dirtyFrameRef.current = false;
+      setHasFrame(false);
+    }
+  }, [hostState]);
+
+  useEffect(() => {
+    if (!receivedOnceRef.current) {
+      setCanvasSize((prev) =>
+        prev.width === width && prev.height === height ? prev : { width, height },
+      );
+    }
+  }, [width, height]);
+
+  // Subscribe to direct frame callbacks and paint via on-demand requestAnimationFrame.
   useEffect(() => {
     if (viewportMode !== "offscreen") {
       receivedOnceRef.current = false;
+      ctxRef.current = null;
+      ctxCanvasRef.current = null;
       setHasFrame(false);
       return;
     }
 
+    const paintLatestFrame = () => {
+      frameRafRef.current = null;
+      if (!dirtyFrameRef.current || !latestFrameRef.current || !canvasRef.current) {
+        return;
+      }
+      const frame = latestFrameRef.current;
+      dirtyFrameRef.current = false;
+      const canvas = canvasRef.current;
+      if (
+        canvas.width !== frame.header.width ||
+        canvas.height !== frame.header.height
+      ) {
+        canvas.width = frame.header.width;
+        canvas.height = frame.header.height;
+        setCanvasSize({
+          width: frame.header.width,
+          height: frame.header.height,
+        });
+      }
+      if (ctxCanvasRef.current !== canvas || !ctxRef.current) {
+        ctxCanvasRef.current = canvas;
+        ctxRef.current = canvas.getContext("2d", { alpha: false });
+      }
+      const ctx = ctxRef.current;
+      if (ctx) {
+        const imageData = new ImageData(
+          frame.pixels,
+          frame.header.width,
+          frame.header.height,
+        );
+        ctx.putImageData(imageData, 0, 0);
+      }
+      if (!receivedOnceRef.current) {
+        receivedOnceRef.current = true;
+        setHasFrame(true);
+      }
+    };
+
     const unsubscribe = subscribeFrames((frame) => {
       latestFrameRef.current = frame;
       dirtyFrameRef.current = true;
+      if (frameRafRef.current === null) {
+        frameRafRef.current = window.requestAnimationFrame(paintLatestFrame);
+      }
     });
 
-    let rafId = 0;
-    const renderLoop = () => {
-      if (dirtyFrameRef.current && latestFrameRef.current && canvasRef.current) {
-        const frame = latestFrameRef.current;
-        dirtyFrameRef.current = false;
-        const canvas = canvasRef.current;
-        if (
-          canvas.width !== frame.header.width ||
-          canvas.height !== frame.header.height
-        ) {
-          canvas.width = frame.header.width;
-          canvas.height = frame.header.height;
-          setCanvasSize({
-            width: frame.header.width,
-            height: frame.header.height,
-          });
-        }
-        const ctx = canvas.getContext("2d", { alpha: false });
-        if (ctx) {
-          const imageData = new ImageData(
-            frame.pixels,
-            frame.header.width,
-            frame.header.height,
-          );
-          ctx.putImageData(imageData, 0, 0);
-        }
-        if (!receivedOnceRef.current) {
-          receivedOnceRef.current = true;
-          setHasFrame(true);
-        }
-      }
-      rafId = window.requestAnimationFrame(renderLoop);
-    };
-
-    rafId = window.requestAnimationFrame(renderLoop);
     return () => {
       unsubscribe();
-      window.cancelAnimationFrame(rafId);
+      if (frameRafRef.current !== null) {
+        window.cancelAnimationFrame(frameRafRef.current);
+        frameRafRef.current = null;
+      }
     };
   }, [viewportMode, subscribeFrames]);
 
@@ -961,10 +998,19 @@ export function ViewportPanel({
             )}
 
             {!hasFrame && (
-              <div className="viewport-overlay-status">
-                {ipcState === "connected"
-                  ? "Waiting for first rendered offscreen frame..."
-                  : `Engine IPC is ${ipcState}. Start Engine Host to stream frames.`}
+              <div className="viewport-overlay-status" role="status">
+                {(hostState === "starting" || ipcState === "connecting" || ipcState === "connected") && (
+                  <span className="viewport-startup-dot" aria-hidden="true" />
+                )}
+                <span>
+                  {hostState === "starting"
+                    ? `Starting engine host${projectName ? ` for ${projectName}` : ""}…`
+                    : ipcState === "connected"
+                      ? "Waiting for first rendered offscreen frame..."
+                      : ipcState === "connecting"
+                        ? "Connecting to engine viewport..."
+                        : `Engine IPC is ${ipcState}. Start Engine Host to stream frames.`}
+                </span>
               </div>
             )}
 
@@ -1002,4 +1048,4 @@ export function ViewportPanel({
       </div>
     </div>
   );
-}
+});

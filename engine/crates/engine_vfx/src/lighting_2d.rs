@@ -33,7 +33,7 @@ use bevy_render::{
     renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery},
     texture::{CachedTexture, FallbackImage, GpuImage, TextureCache},
     view::{ExtractedView, ViewTarget},
-    Extract, ExtractSchedule, Render, RenderApp, RenderStartup, RenderSystems,
+    Extract, ExtractSchedule, Render, RenderApp, RenderSystems,
 };
 use bevy_shader::Shader;
 use bevy_sprite::Sprite;
@@ -88,8 +88,8 @@ impl Plugin for Lighting2dRenderPlugin {
         render_app
             .init_resource::<ExtractedLighting2dFrame>()
             .init_resource::<GpuLighting2dBuffers>()
+            .init_resource::<Lighting2dPipelinesState>()
             .init_resource::<SpecializedRenderPipelines<Lighting2dPostPipeline>>()
-            .add_systems(RenderStartup, init_lighting_2d_pipelines)
             .add_systems(ExtractSchedule, extract_lighting_2d)
             .add_systems(
                 Render,
@@ -178,16 +178,21 @@ struct GpuLighting2dBuffers {
     normal_quad_bind_groups: Vec<BindGroup>,
 }
 
-#[derive(Resource)]
 struct Lighting2dPipelines {
     camera_layout: BindGroupLayoutDescriptor,
     normal_quad_layout: BindGroupLayoutDescriptor,
     normal_pipeline: bevy_render::render_resource::CachedRenderPipelineId,
     lighting_layout: BindGroupLayoutDescriptor,
     sampler: Sampler,
+    post_pipeline: Lighting2dPostPipeline,
 }
 
-#[derive(Resource, Clone)]
+#[derive(Resource, Default)]
+struct Lighting2dPipelinesState {
+    inner: Option<Lighting2dPipelines>,
+}
+
+#[derive(Clone)]
 struct Lighting2dPostPipeline {
     shader: Handle<Shader>,
     lighting_layout: BindGroupLayoutDescriptor,
@@ -240,11 +245,10 @@ struct Lighting2dViewResources {
     lighting_bg_b: (bevy_render::render_resource::TextureViewId, BindGroup),
 }
 
-fn init_lighting_2d_pipelines(
-    mut commands: Commands,
-    render_device: Res<RenderDevice>,
-    pipeline_cache: Res<PipelineCache>,
-) {
+fn create_lighting_2d_pipelines(
+    render_device: &RenderDevice,
+    pipeline_cache: &PipelineCache,
+) -> Lighting2dPipelines {
     let camera_layout = BindGroupLayoutDescriptor::new(
         "engine_vfx_lighting_2d_camera_layout",
         &BindGroupLayoutEntries::sequential(
@@ -319,18 +323,17 @@ fn init_lighting_2d_pipelines(
 
     let lighting_shader = Handle::Uuid(LIGHTING_2D_SHADER_UUID, Default::default());
 
-    commands.insert_resource(Lighting2dPipelines {
+    Lighting2dPipelines {
         camera_layout,
         normal_quad_layout,
         normal_pipeline,
         lighting_layout: lighting_layout.clone(),
         sampler,
-    });
-
-    commands.insert_resource(Lighting2dPostPipeline {
-        shader: lighting_shader,
-        lighting_layout,
-    });
+        post_pipeline: Lighting2dPostPipeline {
+            shader: lighting_shader,
+            lighting_layout,
+        },
+    }
 }
 
 type ExtractPointLight2dQuery<'w, 's> = Query<
@@ -405,7 +408,9 @@ fn extract_lighting_2d(
     }
 
     let scene_settings = settings_q.iter().next().cloned().unwrap_or_default();
-    if !scene_settings.enabled {
+    if !scene_settings.enabled
+        || (point_lights.is_empty() && spot_lights.is_empty() && dir_lights.is_empty())
+    {
         frame.active = false;
         return;
     }
@@ -510,6 +515,10 @@ fn extract_lighting_2d(
             .take(MAX_LIGHTS_2D)
             .map(|(_, l)| l),
     );
+    if frame.lights.is_empty() {
+        frame.active = false;
+        return;
+    }
 
     let mut collected_casters: Vec<(u64, GpuShadowCaster2d)> = Vec::new();
     for (entity, caster, tf, vis) in &casters {
@@ -654,7 +663,7 @@ fn extract_lighting_2d(
 fn prepare_lighting_2d_buffers(
     frame: Res<ExtractedLighting2dFrame>,
     mut buffers: ResMut<GpuLighting2dBuffers>,
-    pipelines: Option<Res<Lighting2dPipelines>>,
+    mut pipelines_state: ResMut<Lighting2dPipelinesState>,
     pipeline_cache: Res<PipelineCache>,
     render_device: Res<RenderDevice>,
     render_queue: Res<RenderQueue>,
@@ -662,12 +671,12 @@ fn prepare_lighting_2d_buffers(
     fallback_image: Res<FallbackImage>,
 ) {
     buffers.normal_quad_bind_groups.clear();
-    if !frame.active {
+    if !frame.active || frame.lights.is_empty() {
         return;
     }
-    let Some(pipelines) = pipelines else {
-        return;
-    };
+    let pipelines = pipelines_state
+        .inner
+        .get_or_insert_with(|| create_lighting_2d_pipelines(&render_device, &pipeline_cache));
 
     buffers.settings_uniform.set(frame.settings.0.clone());
     buffers
@@ -730,16 +739,16 @@ fn prepare_lighting_2d_views(
     frame: Res<ExtractedLighting2dFrame>,
     buffers: Res<GpuLighting2dBuffers>,
     views: Query<(Entity, &ExtractedCamera, &ExtractedView, &ViewTarget), With<Camera2d>>,
-    pipelines: Option<Res<Lighting2dPipelines>>,
+    pipelines_state: Res<Lighting2dPipelinesState>,
     pipeline_cache: Res<PipelineCache>,
     render_device: Res<RenderDevice>,
     render_queue: Res<RenderQueue>,
     mut texture_cache: ResMut<TextureCache>,
 ) {
-    if !frame.active {
+    if !frame.active || frame.lights.is_empty() {
         return;
     }
-    let Some(pipelines) = pipelines else {
+    let Some(pipelines) = pipelines_state.inner.as_ref() else {
         return;
     };
     let (Some(settings_binding), Some(lights_binding), Some(casters_binding)) = (
@@ -845,18 +854,18 @@ fn render_lighting_2d_pass(
     view: ViewQuery<(&ExtractedCamera, &ViewTarget, Option<&Lighting2dViewResources>), With<Camera2d>>,
     frame: Res<ExtractedLighting2dFrame>,
     buffers: Res<GpuLighting2dBuffers>,
-    pipelines: Option<Res<Lighting2dPipelines>>,
-    post_pipeline: Option<Res<Lighting2dPostPipeline>>,
+    pipelines_state: Res<Lighting2dPipelinesState>,
     mut specialized: ResMut<SpecializedRenderPipelines<Lighting2dPostPipeline>>,
     pipeline_cache: Res<PipelineCache>,
     mut ctx: RenderContext,
 ) {
-    if !frame.active {
+    if !frame.active || frame.lights.is_empty() {
         return;
     }
-    let (Some(pipelines), Some(post_pipeline)) = (pipelines, post_pipeline) else {
+    let Some(pipelines) = pipelines_state.inner.as_ref() else {
         return;
     };
+    let post_pipeline = &pipelines.post_pipeline;
     let (camera, view_target, view_res) = view.into_inner();
     let Some(view_res) = view_res else {
         return;
@@ -909,7 +918,7 @@ fn render_lighting_2d_pass(
     let key = Lighting2dPostKey {
         format: view_target.main_texture_format(),
     };
-    let pid = specialized.specialize(&pipeline_cache, &post_pipeline, key);
+    let pid = specialized.specialize(&pipeline_cache, post_pipeline, key);
     let Some(lighting_pipe) = pipeline_cache.get_render_pipeline(pid) else {
         return;
     };

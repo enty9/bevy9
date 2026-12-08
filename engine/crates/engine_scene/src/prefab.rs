@@ -5,6 +5,8 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
+    sync::Arc,
+    time::UNIX_EPOCH,
 };
 
 use bevy_asset::{AssetServer, LoadFromPath};
@@ -13,6 +15,7 @@ use bevy_ecs::{
     entity::{Entity, EntityHashMap},
     hierarchy::ChildOf,
     reflect::{AppTypeRegistry, ReflectComponent},
+    resource::Resource,
     world::World,
 };
 use bevy_math::Vec3;
@@ -125,6 +128,87 @@ impl PrefabTemplate {
             .get(&source_guid)
             .and_then(|&idx| self.ordered_nodes.get(idx))
     }
+}
+
+#[derive(Debug, Clone)]
+struct CachedPrefabTemplate {
+    file_size: u64,
+    modified_ns: u128,
+    template: Arc<PrefabTemplate>,
+}
+
+/// ECS resource caching parsed `.prefab.ron` templates keyed by path and file `(size, mtime_ns)`.
+///
+/// Prevents repeated throwaway [`World`] instantiation and disk reads during inspector edits,
+/// override synchronization, and prefab apply/revert workflows.
+#[derive(Resource, Default, Debug)]
+pub struct PrefabTemplateCache {
+    entries: HashMap<PathBuf, CachedPrefabTemplate>,
+}
+
+impl PrefabTemplateCache {
+    /// Removes any cached template entry associated with `abs_path`.
+    pub fn invalidate(&mut self, abs_path: &Path) {
+        self.entries.remove(abs_path);
+        if let Ok(canon) = fs::canonicalize(abs_path) {
+            self.entries.remove(&canon);
+        }
+    }
+
+    /// Clears all cached prefab templates.
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    /// Returns the number of cached prefab templates currently resident.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Returns `true` when no prefab templates are cached.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+fn prefab_file_stamp(abs_path: &Path) -> Option<(u64, u128)> {
+    let meta = fs::metadata(abs_path).ok()?;
+    let modified_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    Some((meta.len(), modified_ns))
+}
+
+fn load_prefab_template_cached(
+    world: &mut World,
+    abs_path: &Path,
+) -> Result<Arc<PrefabTemplate>, SceneError> {
+    let stamp = prefab_file_stamp(abs_path);
+    if let Some((file_size, modified_ns)) = stamp
+        && let Some(cache) = world.get_resource::<PrefabTemplateCache>()
+        && let Some(entry) = cache.entries.get(abs_path)
+        && entry.file_size == file_size
+        && entry.modified_ns == modified_ns
+    {
+        return Ok(Arc::clone(&entry.template));
+    }
+
+    let template = Arc::new(load_prefab_template(world, abs_path)?);
+    if let Some((file_size, modified_ns)) = prefab_file_stamp(abs_path).or(stamp) {
+        world.get_resource_or_init::<PrefabTemplateCache>().entries.insert(
+            abs_path.to_path_buf(),
+            CachedPrefabTemplate {
+                file_size,
+                modified_ns,
+                template: Arc::clone(&template),
+            },
+        );
+    }
+    Ok(template)
 }
 
 fn is_structural_prefab_component(type_id: TypeId) -> bool {
@@ -417,6 +501,9 @@ pub fn save_prefab_to_file(
         path: abs_path.to_path_buf(),
         source,
     })?;
+    if let Some(mut cache) = world.get_resource_mut::<PrefabTemplateCache>() {
+        cache.invalidate(abs_path);
+    }
 
     for &entity in &subtree {
         let source_guid = source_guid_by_entity[&entity];
@@ -559,7 +646,7 @@ pub fn sync_prefab_instance_overrides(
         .copied()
         .ok_or_else(|| SceneError::Reflection("Prefab instance root has no EntityGuid".to_owned()))?;
 
-    let template = load_prefab_template(world, abs_path)?;
+    let template = load_prefab_template_cached(world, abs_path)?;
     let filter = world.get_resource::<SceneSerializationFilter>().cloned();
     let members = collect_instance_members_by_source(world, instance_root_guid);
 
@@ -674,7 +761,7 @@ pub fn apply_prefab_instance(
         .filter_map(|e| world.get::<EntityGuid>(e).copied())
         .collect();
 
-    let template = load_prefab_template(world, abs_path)?;
+    let template = load_prefab_template_cached(world, abs_path)?;
     let filter = world.get_resource::<SceneSerializationFilter>().cloned();
 
     let sibling_roots: Vec<Entity> = world
@@ -793,7 +880,7 @@ pub fn revert_prefab_instance(
         .get::<EntityGuid>(instance_root)
         .copied()
         .ok_or_else(|| SceneError::Reflection("Prefab instance root has no EntityGuid".to_owned()))?;
-    let template = load_prefab_template(world, abs_path)?;
+    let template = load_prefab_template_cached(world, abs_path)?;
     let filter = world.get_resource::<SceneSerializationFilter>().cloned();
     let mut members = collect_instance_members_by_source(world, root_guid);
     let mut reverted_guids = Vec::new();

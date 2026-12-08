@@ -7,7 +7,7 @@ use std::{
     path::{Component, Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
     sync::{
-        Mutex, MutexGuard,
+        Arc, Mutex, MutexGuard,
         atomic::{AtomicU64, Ordering},
     },
     thread,
@@ -214,7 +214,7 @@ impl Project {
             canonical_or_self(Path::new(&dir)) == canonical_or_self(Path::new(expected)),
             "The active project has changed"
         );
-        let project = project::load_project_summary(Path::new(&dir))?;
+        let project = project::load_project_manifest_only(Path::new(&dir))?;
         let root = PathBuf::from(project.root_dir);
         let assets = fs::canonicalize(&project.assets_dir).with_context(|| {
             format!(
@@ -377,8 +377,9 @@ impl Drop for Session {
     }
 }
 
-#[derive(Default)]
-pub struct Models(Mutex<HashMap<String, Session>>);
+/// Shared registry of active embedded Blender model-editing sessions.
+#[derive(Clone, Default)]
+pub struct Models(Arc<Mutex<HashMap<String, Session>>>);
 
 impl Models {
     fn lock_sessions(&self) -> MutexGuard<'_, HashMap<String, Session>> {
@@ -387,15 +388,22 @@ impl Models {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// Terminates and removes all active model sessions, dropping child processes outside the lock.
     pub fn clear(&self) {
-        self.lock_sessions().clear();
+        let drained: Vec<Session> = {
+            let mut sessions = self.lock_sessions();
+            sessions.drain().map(|(_, session)| session).collect()
+        };
+        drop(drained);
     }
 
+    /// Returns whether any tracked Blender session is still running.
     pub fn has_live_tabs(&self) -> bool {
         let mut sessions = self.lock_sessions();
         sessions.values_mut().any(Session::is_alive)
     }
 
+    /// Returns whether any live Blender session belongs to a project other than `target_project`.
     pub fn has_live_tabs_for_other_project(&self, target_project: &Path) -> bool {
         let target = canonical_or_self(target_project);
         let mut sessions = self.lock_sessions();
@@ -404,12 +412,28 @@ impl Models {
             .any(|session| session.is_alive() && canonical_or_self(&session.project) != target)
     }
 
+    /// Closes all model sessions belonging to projects other than `target_project`, reaping them outside the lock.
     pub fn close_tabs_for_other_projects(&self, target_project: &Path) {
         let target = canonical_or_self(target_project);
-        let mut sessions = self.lock_sessions();
-        sessions.retain(|_, session| canonical_or_self(&session.project) == target);
+        let removed: Vec<Session> = {
+            let mut sessions = self.lock_sessions();
+            let keys: Vec<String> = sessions
+                .iter()
+                .filter(|(_, session)| canonical_or_self(&session.project) != target)
+                .map(|(token, _)| token.clone())
+                .collect();
+            keys.into_iter()
+                .filter_map(|token| sessions.remove(&token))
+                .collect()
+        };
+        drop(removed);
     }
 
+    fn remove_session(&self, token: &str) -> Option<Session> {
+        self.lock_sessions().remove(token)
+    }
+
+    /// Requests every live embedded Blender tab to hide its native window.
     pub fn hide_all(&self) {
         let mut sessions = self.lock_sessions();
         for session in sessions.values_mut() {
@@ -531,49 +555,60 @@ impl Models {
     }
 }
 
+/// Creates a new `.glb` model asset using Blender in background mode.
 #[tauri::command]
 pub async fn create_model(
     supervisor: State<'_, EngineSupervisor>,
     project: String,
     path: String,
 ) -> Result<(), String> {
-    let project = Project::current(&supervisor, &project).map_err(message)?;
-    tauri::async_runtime::spawn_blocking(move || create(&project, &path).map_err(message))
-        .await
-        .map_err(|e| e.to_string())?
+    let sup = supervisor.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let project = Project::current(&sup, &project).map_err(message)?;
+        create(&project, &path).map_err(message)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
+/// Opens an existing `.glb` asset in an embedded Blender tab.
 #[tauri::command]
-pub fn open_model(
+pub async fn open_model(
     window: WebviewWindow,
-    supervisor: State<EngineSupervisor>,
-    models: State<Models>,
+    supervisor: State<'_, EngineSupervisor>,
+    models: State<'_, Models>,
     project: String,
     path: String,
     uuid: String,
 ) -> Result<String, String> {
-    let handle = window.window_handle().map_err(|e| e.to_string())?;
-    let parent = match handle.as_raw() {
-        RawWindowHandle::Xlib(h) => h.window.to_string(),
-        RawWindowHandle::Xcb(h) => h.window.get().to_string(),
-        RawWindowHandle::Win32(h) => h.hwnd.get().to_string(),
-        _ => {
-            return Err(
-                "Blender tabs require Windows or Linux X11/XWayland (launch with GDK_BACKEND=x11)"
-                    .into(),
-            );
+    let parent = {
+        let handle = window.window_handle().map_err(|e| e.to_string())?;
+        match handle.as_raw() {
+            RawWindowHandle::Xlib(h) => h.window.to_string(),
+            RawWindowHandle::Xcb(h) => h.window.get().to_string(),
+            RawWindowHandle::Win32(h) => h.hwnd.get().to_string(),
+            _ => {
+                return Err(
+                    "Blender tabs require Windows or Linux X11/XWayland (launch with GDK_BACKEND=x11)"
+                        .into(),
+                );
+            }
         }
     };
-    models
-        .open(
-            Project::current(&supervisor, &project).map_err(message)?,
-            &path,
-            Uuid::parse_str(&uuid).map_err(|e| e.to_string())?,
-            parent,
-        )
-        .map_err(message)
+    let asset_id = Uuid::parse_str(&uuid).map_err(|e| e.to_string())?;
+    let sup = supervisor.inner().clone();
+    let models = models.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let project = Project::current(&sup, &project).map_err(message)?;
+        models
+            .open(project, &path, asset_id, parent)
+            .map_err(message)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
+/// Viewport rectangle passed to an embedded Blender tab.
 #[derive(Deserialize, Serialize)]
 pub struct Rect {
     x: i32,
@@ -601,6 +636,7 @@ fn replace_file(path: &Path, data: &[u8]) -> Result<()> {
     unreachable!("loop always returns by the final attempt")
 }
 
+/// Updates the embedded window geometry for an open Blender model tab.
 #[tauri::command]
 pub fn model_layout(
     models: State<Models>,
@@ -618,11 +654,13 @@ pub fn model_layout(
     })
 }
 
+/// Hides all currently open embedded Blender model tabs.
 #[tauri::command]
 pub fn hide_model_tabs(models: State<Models>) {
     models.hide_all();
 }
 
+/// Focuses the main Tauri editor window.
 #[tauri::command]
 pub fn focus_editor_window(window: WebviewWindow) {
     let _ = window.set_focus();
@@ -648,6 +686,7 @@ pub fn focus_editor_window(window: WebviewWindow) {
     }
 }
 
+/// Polls readiness and dirty status for an embedded Blender model tab.
 #[tauri::command]
 pub fn model_status(models: State<Models>, token: String) -> Result<Value, String> {
     models.with(&token, |s| {
@@ -679,6 +718,7 @@ pub fn model_status(models: State<Models>, token: String) -> Result<Value, Strin
     })
 }
 
+/// Triggers a `.glb` export save in an active embedded Blender model tab.
 #[tauri::command]
 pub fn save_model(models: State<Models>, token: String) -> Result<String, String> {
     models.with(&token, |s| {
@@ -691,6 +731,7 @@ pub fn save_model(models: State<Models>, token: String) -> Result<String, String
     })
 }
 
+/// Lists all open embedded Blender model tabs in open order.
 #[tauri::command]
 pub fn list_model_tabs(models: State<Models>) -> Vec<Value> {
     let sessions = models.lock_sessions();
@@ -709,9 +750,16 @@ pub fn list_model_tabs(models: State<Models>) -> Vec<Value> {
         .collect()
 }
 
+/// Closes an embedded Blender model tab, dropping and reaping its process outside the mutex and off the UI thread.
 #[tauri::command]
-pub fn close_model(models: State<Models>, token: String) {
-    models.lock_sessions().remove(&token);
+pub async fn close_model(models: State<'_, Models>, token: String) -> Result<(), String> {
+    let models = models.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let removed = models.remove_session(&token);
+        drop(removed);
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

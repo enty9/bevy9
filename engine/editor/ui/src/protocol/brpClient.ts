@@ -9,6 +9,13 @@ import type {
   TerrainToolStatePayload,
 } from "../lib/terrainFoliage";
 import type {
+  ConditionerConfig,
+  NetAssetPayload,
+  NetConfigAsset,
+  NetRole,
+  NetStatusPayload,
+} from "../lib/networking";
+import type {
   AssetDeleteResult,
   AssetFolderEntry,
   AssetImportResult,
@@ -83,14 +90,23 @@ interface JsonRpcErrorPayload {
 }
 
 export class BrpRpcError extends Error {
+  public readonly method: string;
+  public readonly code: number;
+  public readonly rpcMessage: string;
+  public readonly data?: unknown;
+
   constructor(
-    public readonly method: string,
-    public readonly code: number,
-    public readonly rpcMessage: string,
-    public readonly data?: unknown,
+    method: string,
+    code: number,
+    rpcMessage: string,
+    data?: unknown,
   ) {
     super(`BRP '${method}' error (${code}): ${rpcMessage}`);
     this.name = "BrpRpcError";
+    this.method = method;
+    this.code = code;
+    this.rpcMessage = rpcMessage;
+    this.data = data;
   }
 }
 
@@ -101,12 +117,109 @@ interface JsonRpcResponse<T> {
   error?: JsonRpcErrorPayload;
 }
 
+/** Normalized per-asset entry returned by `BrpClient.getAssetThumbnails`. */
+export interface AssetThumbnailBatchEntry {
+  uuid: string;
+  ready: boolean;
+  data_url?: string;
+}
+
+const THUMBNAIL_FALLBACK_CONCURRENCY = 6;
+const registrySchemaCache = new Map<string, BrpRegistrySchema>();
+const registrySchemaInFlight = new Map<string, Promise<BrpRegistrySchema>>();
+const engineSchemaUnsupportedUrls = new Set<string>();
+const batchThumbnailsUnsupportedUrls = new Set<string>();
+
+function isMethodUnavailableError(err: unknown): boolean {
+  if (!(err instanceof BrpRpcError)) {
+    return false;
+  }
+  return (
+    err.code === -32601 ||
+    /not found|unknown method|unsupported|no handler/i.test(err.rpcMessage)
+  );
+}
+
+function normalizeThumbnailBatchEntry(
+  fallbackUuid: string,
+  raw: unknown,
+): AssetThumbnailBatchEntry | null {
+  if (!raw || typeof raw !== "object") {
+    return null;
+  }
+  const obj = raw as { uuid?: unknown; ready?: unknown; data_url?: unknown };
+  const uuid = typeof obj.uuid === "string" && obj.uuid ? obj.uuid : fallbackUuid;
+  const ready = Boolean(obj.ready);
+  const data_url =
+    typeof obj.data_url === "string" && obj.data_url.length > 0
+      ? obj.data_url
+      : undefined;
+  return data_url !== undefined ? { uuid, ready, data_url } : { uuid, ready };
+}
+
+function normalizeThumbnailBatchResponse(
+  raw: unknown,
+): Record<string, AssetThumbnailBatchEntry> {
+  const out: Record<string, AssetThumbnailBatchEntry> = {};
+  if (!raw || typeof raw !== "object") {
+    return out;
+  }
+  const source =
+    "thumbnails" in (raw as Record<string, unknown>) &&
+    (raw as { thumbnails?: unknown }).thumbnails !== undefined
+      ? (raw as { thumbnails: unknown }).thumbnails
+      : raw;
+  if (Array.isArray(source)) {
+    for (const item of source) {
+      const normalized = normalizeThumbnailBatchEntry("", item);
+      if (normalized && normalized.uuid) {
+        out[normalized.uuid] = normalized;
+      }
+    }
+    return out;
+  }
+  if (source && typeof source === "object") {
+    for (const [key, value] of Object.entries(source as Record<string, unknown>)) {
+      const normalized = normalizeThumbnailBatchEntry(key, value);
+      if (normalized && normalized.uuid) {
+        out[normalized.uuid] = normalized;
+      }
+    }
+  }
+  return out;
+}
+
+/** Clears cached registry schema and capability probes (used on host restarts or tests). */
+export function clearRegistrySchemaCache(cacheKey?: string): void {
+  if (cacheKey === undefined) {
+    registrySchemaCache.clear();
+    registrySchemaInFlight.clear();
+    engineSchemaUnsupportedUrls.clear();
+    batchThumbnailsUnsupportedUrls.clear();
+    return;
+  }
+  registrySchemaCache.delete(cacheKey);
+  registrySchemaInFlight.delete(cacheKey);
+}
+
 export class BrpClient {
   private nextId = 1;
+  private readonly baseUrl: string;
+  private readonly sessionKey: string;
 
-  constructor(private readonly baseUrl: string) {}
+  constructor(
+    baseUrl: string,
+    sessionKey?: string,
+  ) {
+    this.baseUrl = baseUrl;
+    this.sessionKey = sessionKey ?? baseUrl;
+  }
 
-  async call<T>(method: string, params?: unknown): Promise<T> {
+  async call<T>(
+    method: string,
+    params?: unknown,
+    signal?: AbortSignal,
+  ): Promise<T> {
     const id = this.nextId++;
     const response = await fetch(this.baseUrl, {
       method: "POST",
@@ -119,6 +232,7 @@ export class BrpClient {
         method,
         params: params ?? null,
       }),
+      signal,
     });
 
     if (!response.ok) {
@@ -141,8 +255,65 @@ export class BrpClient {
     return payload.result;
   }
 
-  getRegistrySchema(): Promise<BrpRegistrySchema> {
-    return this.call<BrpRegistrySchema>("registry.schema");
+  /**
+   * Fetches the BRP type registry schema using the compact cached `"engine.registry.schema"`
+   * endpoint with automatic fallback to `"registry.schema"` on older hosts. Results are cached
+   * per session key so WebSocket reconnects never re-fetch or re-parse the multi-MB schema.
+   */
+  getRegistrySchema(options?: {
+    cacheKey?: string;
+    forceRefresh?: boolean;
+    signal?: AbortSignal;
+  }): Promise<BrpRegistrySchema> {
+    const key = options?.cacheKey ?? this.sessionKey;
+    if (!options?.forceRefresh) {
+      const cached = registrySchemaCache.get(key);
+      if (cached) {
+        return Promise.resolve(cached);
+      }
+      const pending = registrySchemaInFlight.get(key);
+      if (pending) {
+        return pending;
+      }
+    }
+
+    const fetchTask = (async () => {
+      let schema: BrpRegistrySchema;
+      if (engineSchemaUnsupportedUrls.has(this.baseUrl)) {
+        schema = await this.call<BrpRegistrySchema>(
+          "registry.schema",
+          undefined,
+          options?.signal,
+        );
+      } else {
+        try {
+          schema = await this.call<BrpRegistrySchema>(
+            "engine.registry.schema",
+            undefined,
+            options?.signal,
+          );
+        } catch (err) {
+          if (!isMethodUnavailableError(err)) {
+            throw err;
+          }
+          engineSchemaUnsupportedUrls.add(this.baseUrl);
+          schema = await this.call<BrpRegistrySchema>(
+            "registry.schema",
+            undefined,
+            options?.signal,
+          );
+        }
+      }
+      registrySchemaCache.set(key, schema);
+      return schema;
+    })().finally(() => {
+      if (registrySchemaInFlight.get(key) === fetchTask) {
+        registrySchemaInFlight.delete(key);
+      }
+    });
+
+    registrySchemaInFlight.set(key, fetchTask);
+    return fetchTask;
   }
 
   getWorldTree(): Promise<WorldTreeResult> {
@@ -173,12 +344,17 @@ export class BrpClient {
     entityBits: number,
     components: string[],
     strict = false,
+    signal?: AbortSignal,
   ): Promise<BrpGetComponentsResponse> {
-    return this.call<BrpGetComponentsResponse>("world.get_components", {
-      entity: entityBits,
-      components,
-      strict,
-    });
+    return this.call<BrpGetComponentsResponse>(
+      "world.get_components",
+      {
+        entity: entityBits,
+        components,
+        strict,
+      },
+      signal,
+    );
   }
 
   insertComponents(
@@ -341,8 +517,71 @@ export class BrpClient {
     });
   }
 
-  getAssetThumbnail(uuid: string): Promise<AssetThumbnailResult> {
-    return this.call<AssetThumbnailResult>("engine.asset.thumbnail", { uuid });
+  getAssetThumbnail(
+    uuid: string,
+    signal?: AbortSignal,
+  ): Promise<AssetThumbnailResult> {
+    return this.call<AssetThumbnailResult>(
+      "engine.asset.thumbnail",
+      { uuid },
+      signal,
+    );
+  }
+
+  /**
+   * Fetches thumbnails for multiple asset UUIDs in a single `"engine.asset.thumbnails"` RPC,
+   * automatically falling back to bounded parallel `"engine.asset.thumbnail"` calls on older hosts.
+   */
+  async getAssetThumbnails(
+    uuids: string[],
+    signal?: AbortSignal,
+  ): Promise<Record<string, AssetThumbnailBatchEntry>> {
+    const uniqueUuids = Array.from(new Set(uuids.filter(Boolean)));
+    if (uniqueUuids.length === 0) {
+      return {};
+    }
+
+    if (!batchThumbnailsUnsupportedUrls.has(this.baseUrl)) {
+      try {
+        const raw = await this.call<unknown>(
+          "engine.asset.thumbnails",
+          { uuids: uniqueUuids },
+          signal,
+        );
+        return normalizeThumbnailBatchResponse(raw);
+      } catch (err) {
+        if (!isMethodUnavailableError(err)) {
+          throw err;
+        }
+        batchThumbnailsUnsupportedUrls.add(this.baseUrl);
+      }
+    }
+
+    const results: Record<string, AssetThumbnailBatchEntry> = {};
+    let cursor = 0;
+    const workerCount = Math.min(THUMBNAIL_FALLBACK_CONCURRENCY, uniqueUuids.length);
+    const workers = Array.from({ length: workerCount }, async () => {
+      while (cursor < uniqueUuids.length) {
+        if (signal?.aborted) {
+          return;
+        }
+        const index = cursor++;
+        const uuid = uniqueUuids[index]!;
+        try {
+          const single = await this.getAssetThumbnail(uuid, signal);
+          results[uuid] = single.data_url
+            ? { uuid: single.uuid || uuid, ready: single.ready, data_url: single.data_url }
+            : { uuid: single.uuid || uuid, ready: single.ready };
+        } catch (err) {
+          if (signal?.aborted || (err instanceof Error && err.name === "AbortError")) {
+            return;
+          }
+          // Non-fatal individual thumbnail failure; skip entry cleanly.
+        }
+      }
+    });
+    await Promise.all(workers);
+    return results;
   }
 
   spawnAssetInViewport(
@@ -596,5 +835,47 @@ export class BrpClient {
 
   foliageSave(entityGuid: string): Promise<{ saved: boolean; record: AssetRecord }> {
     return this.call("engine.foliage.save", { entity_guid: entityGuid });
+  }
+
+  netStatus(): Promise<NetStatusPayload> {
+    return this.call("engine.net.status", null);
+  }
+
+  netConfigure(params: {
+    conditioner?: ConditionerConfig;
+    draw_gizmos?: boolean;
+    draw_relevancy?: boolean;
+    draw_reconciliation?: boolean;
+    pie_loopback_clients?: number;
+    role_override?: NetRole | null;
+  }): Promise<NetStatusPayload> {
+    return this.call("engine.net.configure", params);
+  }
+
+  netSendRpc(params: {
+    name: string;
+    target?: string;
+    entity_guid?: string;
+    entity_net_id?: number | string;
+    payload?: Array<{ kind: string; value: unknown }>;
+    unreliable?: boolean;
+  }): Promise<{ queued: boolean; name: string }> {
+    return this.call("engine.net.send_rpc", params);
+  }
+
+  netAssetGet(params: { uuid?: string; path?: string }): Promise<NetAssetPayload> {
+    return this.call("engine.net.asset.get", params);
+  }
+
+  netAssetSave(params: {
+    uuid?: string;
+    path?: string;
+    config: NetConfigAsset;
+  }): Promise<NetAssetPayload> {
+    return this.call("engine.net.asset.save", params);
+  }
+
+  netAssetCreate(params: { path: string; name?: string }): Promise<NetAssetPayload> {
+    return this.call("engine.net.asset.create", params);
   }
 }

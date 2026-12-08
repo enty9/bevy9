@@ -1,4 +1,15 @@
-import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
+import {
+  lazy,
+  memo,
+  Suspense,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+  type Ref,
+} from "react";
 import { focusEditorWindow } from "../lib/tauriBridge";
 import {
   ChevronDown,
@@ -28,7 +39,6 @@ import {
   defaultMaterialGraph, MATERIAL_GRAPH, MESH_PRIMITIVE_2D, MESH_PRIMITIVE_3D, SPRITE_DESC,
   type MaterialDomain, type MaterialGraph,
 } from "../lib/materialGraph";
-import { MaterialGraphEditor } from "./MaterialGraphEditor";
 import type {
   AssetRecord,
   BrpRegistrySchema,
@@ -39,19 +49,63 @@ import type {
 } from "../protocol/types";
 import { defaultAnimation, SPRITE_ANIMATION, type SpriteAnimation } from "../lib/spriteAnimation";
 import { readAssetUuidValue, SchemaField, type SceneEntityOption } from "./SchemaField";
-import { SpriteAnimationEditor } from "./SpriteAnimationEditor";
-import { ModelAnimationEditor } from "./ModelAnimationEditor";
-import { BehaviorDebugger } from "./BehaviorDebugger";
-import { FloatingOriginDebugger } from "./FloatingOriginDebugger";
 import { FLOATING_ORIGIN_TYPE } from "../lib/floatingOrigin";
-import { TerrainEditor } from "./TerrainEditor";
-import { FoliageEditor } from "./FoliageEditor";
+import {
+  hasNetworkComponent,
+  NET_SESSION_TYPE,
+  REPLICATED_TYPE,
+} from "../lib/networkingMeta";
 import {
   FOLIAGE_COMPONENT_TYPE,
   TERRAIN_COMPONENT_TYPE,
   type TerrainToolStatePayload,
-} from "../lib/terrainFoliage";
+} from "../lib/terrainFoliageMeta";
 import { MODEL_ANIMATION, defaultModelGraph, type ModelAnimation } from "../lib/modelAnimation";
+
+const MaterialGraphEditor = lazy(() =>
+  import("./MaterialGraphEditor").then((m) => ({ default: m.MaterialGraphEditor })),
+);
+const SpriteAnimationEditor = lazy(() =>
+  import("./SpriteAnimationEditor").then((m) => ({ default: m.SpriteAnimationEditor })),
+);
+const ModelAnimationEditor = lazy(() =>
+  import("./ModelAnimationEditor").then((m) => ({ default: m.ModelAnimationEditor })),
+);
+const BehaviorDebugger = lazy(() =>
+  import("./BehaviorDebugger").then((m) => ({ default: m.BehaviorDebugger })),
+);
+const FloatingOriginDebugger = lazy(() =>
+  import("./FloatingOriginDebugger").then((m) => ({ default: m.FloatingOriginDebugger })),
+);
+const NetworkDebugger = lazy(() =>
+  import("./NetworkDebugger").then((m) => ({ default: m.NetworkDebugger })),
+);
+const TerrainEditor = lazy(() =>
+  import("./TerrainEditor").then((m) => ({ default: m.TerrainEditor })),
+);
+const FoliageEditor = lazy(() =>
+  import("./FoliageEditor").then((m) => ({ default: m.FoliageEditor })),
+);
+
+const EMPTY_ASSETS: AssetRecord[] = [];
+const EMPTY_ADDABLE: Array<{
+  typePath: string;
+  shortPath: string;
+  badgeCategory: string | null;
+  isEngineScene: boolean;
+}> = [];
+
+function isAbortError(err: unknown): boolean {
+  return err instanceof Error && err.name === "AbortError";
+}
+
+function InspectorLazyCardFallback({ label }: { label: string }) {
+  return (
+    <section className="component-card">
+      <div className="component-card-body muted">{label}</div>
+    </section>
+  );
+}
 
 export interface InspectorPanelHandle {
   moveFieldFocus: (delta: 1 | -1) => void;
@@ -92,7 +146,7 @@ interface InspectorPanelProps {
 const PREFAB_INSTANCE_PATH = "engine_scene::prefab::PrefabInstance";
 const PREFAB_MEMBER_PATH = "engine_scene::prefab::PrefabMember";
 
-export function InspectorPanel({
+export const InspectorPanel = memo(function InspectorPanel({
   ref,
   selectedNode,
   prefabRootNode,
@@ -120,6 +174,12 @@ export function InspectorPanel({
   onMenuOpenChange,
 }: InspectorPanelProps) {
   const pieActive = pieState !== "editing";
+  const resolvedAssets = assets ?? EMPTY_ASSETS;
+  const selectedGuid = selectedNode?.guid ?? null;
+  const selectedEntityBits = selectedNode?.entity_bits ?? null;
+  const selectedIsPrefabMember = selectedNode?.is_prefab_member ?? false;
+  const prefabRootEntityBits = prefabRootNode?.entity_bits ?? null;
+  const selectedComponentsKey = selectedNode ? selectedNode.components.join("\0") : "";
   const materialDomains: MaterialDomain[] = [];
   if (selectedNode?.components.includes(MESH_PRIMITIVE_3D)) materialDomains.push("Pbr");
   if (selectedNode?.components.includes(SPRITE_DESC)) materialDomains.push("Sprite");
@@ -131,6 +191,7 @@ export function InspectorPanel({
   const [componentValues, setComponentValues] = useState<Record<string, unknown>>(
     {},
   );
+  const [valuesRevision, setValuesRevision] = useState(0);
   const spriteDesc = componentValues["engine_scene::components::SpriteDesc"] as {texture?: unknown} | undefined;
   const textureUuid = readAssetUuidValue(spriteDesc?.texture);
   const settings = textureUuid ? assets?.find(asset => asset.uuid === textureUuid)?.import_settings : null;
@@ -313,21 +374,28 @@ export function InspectorPanel({
   }, [addMenuOpen]);
 
   const visibleComponentPaths = useMemo(() => {
-    if (!selectedNode) {
+    if (!selectedComponentsKey) {
       return [];
     }
-    const base = selectedNode.components.filter(
-      (typePath) => !isHiddenEditorComponent(typePath),
-    );
+    const base = selectedComponentsKey
+      .split("\0")
+      .filter((typePath) => !isHiddenEditorComponent(typePath));
     const filtered = showRuntime
       ? base
       : base.filter((typePath) => !isComputedRuntimeComponent(typePath));
     return sortComponentPaths(filtered);
-  }, [selectedNode, showRuntime]);
+  }, [selectedComponentsKey, showRuntime]);
+
+  const visiblePathsKey = visibleComponentPaths.join("\0");
 
   const fetchPrefabMeta = useCallback(
-    async (token: number) => {
-      if (!selectedNode || !brpClient || !prefabRootNode) {
+    async (token: number, signal?: AbortSignal) => {
+      if (
+        selectedGuid === null ||
+        selectedEntityBits === null ||
+        !brpClient ||
+        prefabRootEntityBits === null
+      ) {
         if (fetchTokenRef.current === token) {
           setPrefabInstance(null);
           setPrefabMember(null);
@@ -338,19 +406,21 @@ export function InspectorPanel({
       try {
         const [instRes, memberRes] = await Promise.all([
           brpClient.getComponents(
-            prefabRootNode.entity_bits,
+            prefabRootEntityBits,
             [PREFAB_INSTANCE_PATH],
             false,
+            signal,
           ),
-          selectedNode.is_prefab_member
+          selectedIsPrefabMember
             ? brpClient.getComponents(
-                selectedNode.entity_bits,
+                selectedEntityBits,
                 [PREFAB_MEMBER_PATH],
                 false,
+                signal,
               )
             : Promise.resolve(null),
         ]);
-        if (fetchTokenRef.current !== token) {
+        if (signal?.aborted || fetchTokenRef.current !== token) {
           return;
         }
         const instMap =
@@ -368,81 +438,104 @@ export function InspectorPanel({
           (memberMap?.[PREFAB_MEMBER_PATH] as PrefabMemberData | undefined) ??
             null,
         );
-      } catch {
+      } catch (err) {
+        if (signal?.aborted || isAbortError(err)) {
+          return;
+        }
         if (fetchTokenRef.current === token) {
           setPrefabInstance(null);
           setPrefabMember(null);
         }
       }
     },
-    [selectedNode, prefabRootNode, brpClient],
+    [selectedGuid, selectedEntityBits, selectedIsPrefabMember, prefabRootEntityBits, brpClient],
   );
 
-  const fetchComponentValues = useCallback(async () => {
-    if (!selectedNode || !brpClient || visibleComponentPaths.length === 0) {
-      setComponentValues({});
-      setComponentErrors({});
-      setPrefabInstance(null);
-      setPrefabMember(null);
-      return;
-    }
-
-    const token = ++fetchTokenRef.current;
-    setLoading(true);
-    setErrorBanner(null);
-
-    try {
-      const [response] = await Promise.all([
-        brpClient.getComponents(
-          selectedNode.entity_bits,
-          visibleComponentPaths,
-          false,
-        ),
-        fetchPrefabMeta(token),
-      ]);
-      if (fetchTokenRef.current !== token) {
+  const fetchComponentValues = useCallback(
+    async (signal?: AbortSignal) => {
+      if (
+        selectedGuid === null ||
+        selectedEntityBits === null ||
+        !brpClient ||
+        !visiblePathsKey
+      ) {
+        setComponentValues({});
+        setComponentErrors({});
+        setPrefabInstance(null);
+        setPrefabMember(null);
         return;
       }
 
-      const raw = response as unknown as Record<string, unknown>;
-      if ("components" in raw && raw.components && typeof raw.components === "object") {
-        setComponentValues(raw.components as Record<string, unknown>);
-        const errMap: Record<string, string> = {};
-        if (raw.errors && typeof raw.errors === "object") {
-          for (const [k, v] of Object.entries(raw.errors as Record<string, unknown>)) {
-            if (v && typeof v === "object" && "message" in v) {
-              errMap[k] = String((v as { message: unknown }).message);
-            } else {
-              errMap[k] = String(v);
+      const paths = visiblePathsKey.split("\0");
+      const token = ++fetchTokenRef.current;
+      setLoading(true);
+      setErrorBanner(null);
+
+      try {
+        const [response] = await Promise.all([
+          brpClient.getComponents(selectedEntityBits, paths, false, signal),
+          fetchPrefabMeta(token, signal),
+        ]);
+        if (signal?.aborted || fetchTokenRef.current !== token) {
+          return;
+        }
+
+        const raw = response as unknown as Record<string, unknown>;
+        if ("components" in raw && raw.components && typeof raw.components === "object") {
+          setComponentValues(raw.components as Record<string, unknown>);
+          const errMap: Record<string, string> = {};
+          if (raw.errors && typeof raw.errors === "object") {
+            for (const [k, v] of Object.entries(raw.errors as Record<string, unknown>)) {
+              if (v && typeof v === "object" && "message" in v) {
+                errMap[k] = String((v as { message: unknown }).message);
+              } else {
+                errMap[k] = String(v);
+              }
             }
           }
+          setComponentErrors(errMap);
+        } else {
+          setComponentValues(raw);
+          setComponentErrors({});
         }
-        setComponentErrors(errMap);
-      } else {
-        setComponentValues(raw);
-        setComponentErrors({});
+        setValuesRevision((rev) => rev + 1);
+      } catch (err) {
+        if (signal?.aborted || isAbortError(err)) {
+          return;
+        }
+        if (fetchTokenRef.current === token) {
+          setErrorBanner(err instanceof Error ? err.message : String(err));
+        }
+      } finally {
+        if (!signal?.aborted && fetchTokenRef.current === token) {
+          setLoading(false);
+        }
       }
-    } catch (err) {
-      if (fetchTokenRef.current === token) {
-        setErrorBanner(err instanceof Error ? err.message : String(err));
-      }
-    } finally {
-      if (fetchTokenRef.current === token) {
-        setLoading(false);
-      }
-    }
-  }, [selectedNode, brpClient, visibleComponentPaths, fetchPrefabMeta]);
+    },
+    [selectedGuid, selectedEntityBits, brpClient, visiblePathsKey, fetchPrefabMeta],
+  );
 
   useEffect(() => {
     void inspectorRevision;
-    void fetchComponentValues();
+    const controller = new AbortController();
+    void fetchComponentValues(controller.signal);
+    return () => {
+      controller.abort();
+    };
   }, [fetchComponentValues, inspectorRevision]);
 
   const addableComponents = useMemo(() => {
-    if (!registrySchema || !selectedNode) {
-      return [];
+    if (!addMenuOpen || !registrySchema || !selectedComponentsKey) {
+      return EMPTY_ADDABLE;
     }
-    const existing = new Set(selectedNode.components);
+    const existingList = selectedComponentsKey.split("\0");
+    const existing = new Set(existingList);
+    const hasMaterialHost = existingList.some(
+      (path) =>
+        path === MESH_PRIMITIVE_2D ||
+        path === MESH_PRIMITIVE_3D ||
+        path === SPRITE_DESC,
+    );
     const needle = addSearch.trim().toLowerCase();
 
     const items = Object.entries(registrySchema)
@@ -456,8 +549,7 @@ export function InspectorPanel({
         if (!isComponent) {
           return false;
         }
-        if (typePath === MATERIAL_GRAPH && !selectedNode.components.some(path =>
-          path === MESH_PRIMITIVE_2D || path === MESH_PRIMITIVE_3D || path === SPRITE_DESC)) {
+        if (typePath === MATERIAL_GRAPH && !hasMaterialHost) {
           return false;
         }
         if (isComputedRuntimeComponent(typePath) && !needle) {
@@ -492,7 +584,7 @@ export function InspectorPanel({
       return a.shortPath.localeCompare(b.shortPath);
     });
     return items.slice(0, 60);
-  }, [registrySchema, selectedNode, addSearch]);
+  }, [addMenuOpen, registrySchema, selectedComponentsKey, addSearch]);
 
   async function previewEmitter(guid: string | null) {
     if (!brpClient) return;
@@ -780,34 +872,57 @@ export function InspectorPanel({
       ) : (
         <div ref={inspectorBodyRef} className="panel-body inspector-body">
           {pieActive && brpClient && selectedNode.components.includes("engine_navigation::behavior::BehaviorTree") && (
-            <BehaviorDebugger key={selectedNode.entity_bits} client={brpClient} entity={selectedNode.entity_bits} />
+            <Suspense fallback={<InspectorLazyCardFallback label="Loading behavior debugger…" />}>
+              <BehaviorDebugger key={selectedNode.entity_bits} client={brpClient} entity={selectedNode.entity_bits} />
+            </Suspense>
           )}
           {pieActive && brpClient && selectedNode.components.includes(FLOATING_ORIGIN_TYPE) && (
-            <FloatingOriginDebugger key={`origin-${selectedNode.entity_bits}`} client={brpClient} entity={selectedNode.entity_bits} />
+            <Suspense fallback={<InspectorLazyCardFallback label="Loading floating origin debugger…" />}>
+              <FloatingOriginDebugger key={`origin-${selectedNode.entity_bits}`} client={brpClient} entity={selectedNode.entity_bits} />
+            </Suspense>
+          )}
+          {brpClient && hasNetworkComponent(selectedNode.components) && (
+            <Suspense fallback={<InspectorLazyCardFallback label="Loading network debugger…" />}>
+              <NetworkDebugger
+                key={`net-${selectedNode.guid}`}
+                client={brpClient}
+                pieActive={pieActive}
+                netConfigUuid={readAssetUuidValue(
+                  (componentValues[NET_SESSION_TYPE] as { net_config?: unknown } | undefined)?.net_config,
+                )}
+                entityGuid={
+                  selectedNode.components.includes(REPLICATED_TYPE) ? selectedNode.guid : null
+                }
+              />
+            </Suspense>
           )}
           {brpClient && selectedNode.components.includes(TERRAIN_COMPONENT_TYPE) && (
-            <TerrainEditor
-              key={`terrain-${selectedNode.guid}`}
-              client={brpClient}
-              entityGuid={selectedNode.guid}
-              assets={assets ?? []}
-              readOnly={pieActive}
-              revision={inspectorRevision}
-              onToolStateChange={onTerrainToolChange}
-              onAssetsMutated={onAssetsMutated}
-            />
+            <Suspense fallback={<InspectorLazyCardFallback label="Loading terrain editor…" />}>
+              <TerrainEditor
+                key={`terrain-${selectedNode.guid}`}
+                client={brpClient}
+                entityGuid={selectedNode.guid}
+                assets={resolvedAssets}
+                readOnly={pieActive}
+                revision={inspectorRevision}
+                onToolStateChange={onTerrainToolChange}
+                onAssetsMutated={onAssetsMutated}
+              />
+            </Suspense>
           )}
           {brpClient && selectedNode.components.includes(FOLIAGE_COMPONENT_TYPE) && (
-            <FoliageEditor
-              key={`foliage-${selectedNode.guid}`}
-              client={brpClient}
-              entityGuid={selectedNode.guid}
-              assets={assets ?? []}
-              readOnly={pieActive}
-              revision={inspectorRevision}
-              onToolStateChange={onTerrainToolChange}
-              onAssetsMutated={onAssetsMutated}
-            />
+            <Suspense fallback={<InspectorLazyCardFallback label="Loading foliage editor…" />}>
+              <FoliageEditor
+                key={`foliage-${selectedNode.guid}`}
+                client={brpClient}
+                entityGuid={selectedNode.guid}
+                assets={resolvedAssets}
+                readOnly={pieActive}
+                revision={inspectorRevision}
+                onToolStateChange={onTerrainToolChange}
+                onAssetsMutated={onAssetsMutated}
+              />
+            </Suspense>
           )}
           <div className="inspector-entity-card">
             <div className="inspector-entity-top">
@@ -1132,32 +1247,44 @@ export function InspectorPanel({
                         {loading ? "Loading component..." : "No serialized data"}
                       </div>
                     ) : typePath === MATERIAL_GRAPH && brpClient ? (
-                      <MaterialGraphEditor
-                        key={`${selectedNode.guid}:${JSON.stringify(componentValues[typePath])}`}
-                        value={componentValues[typePath] as MaterialGraph}
-                        assets={assets ?? []}
-                        domains={materialDomains}
-                        readOnly={pieActive}
-                        onApply={async value => {
-                          await brpClient.setComponent(selectedNode.guid, typePath, value, undefined, "Edit Material Graph");
-                          if (fetchTokenRef.current === inspectorToken) {
-                            setComponentValues(prev => ({ ...prev, [typePath]: value }));
-                            if (prefabRootNode) void fetchPrefabMeta(inspectorToken);
-                          }
-                          onComponentChanged(false);
-                        }}
-                      />
+                      <Suspense fallback={<div className="muted">Loading material graph editor…</div>}>
+                        <MaterialGraphEditor
+                          key={`${selectedNode.guid}:${valuesRevision}`}
+                          value={componentValues[typePath] as MaterialGraph}
+                          assets={resolvedAssets}
+                          domains={materialDomains}
+                          readOnly={pieActive}
+                          onApply={async value => {
+                            await brpClient.setComponent(selectedNode.guid, typePath, value, undefined, "Edit Material Graph");
+                            if (fetchTokenRef.current === inspectorToken) {
+                              setComponentValues(prev => ({ ...prev, [typePath]: value }));
+                              if (prefabRootNode) void fetchPrefabMeta(inspectorToken);
+                            }
+                            onComponentChanged(false);
+                          }}
+                        />
+                      </Suspense>
                     ) : typePath === MODEL_ANIMATION && brpClient ? (
-                      <ModelAnimationEditor key={`${selectedNode.guid}:${gltfUuid}`}
-                        value={componentValues[typePath] as ModelAnimation} asset={assets?.find(a => a.uuid === gltfUuid)}
-                        client={brpClient} assets={assets ?? []} onApply={v => handleFieldMutate(typePath, v, true)} />
+                      <Suspense fallback={<div className="muted">Loading animation editor…</div>}>
+                        <ModelAnimationEditor
+                          key={`${selectedNode.guid}:${gltfUuid}`}
+                          value={componentValues[typePath] as ModelAnimation}
+                          valueRevision={valuesRevision}
+                          asset={resolvedAssets.find(a => a.uuid === gltfUuid)}
+                          client={brpClient}
+                          assets={resolvedAssets}
+                          onApply={v => handleFieldMutate(typePath, v, true)}
+                        />
+                      </Suspense>
                     ) : typePath === SPRITE_ANIMATION ? (
-                      <SpriteAnimationEditor
-                        key={`${selectedNode.guid}:${JSON.stringify(componentValues[typePath])}`}
-                        value={componentValues[typePath] as SpriteAnimation}
-                        atlasSize={atlas ? atlas.columns * atlas.rows : null}
-                        onApply={v => handleFieldMutate(typePath, v, true)}
-                      />
+                      <Suspense fallback={<div className="muted">Loading sprite animation editor…</div>}>
+                        <SpriteAnimationEditor
+                          key={`${selectedNode.guid}:${valuesRevision}`}
+                          value={componentValues[typePath] as SpriteAnimation}
+                          atlasSize={atlas ? atlas.columns * atlas.rows : null}
+                          onApply={v => handleFieldMutate(typePath, v, true)}
+                        />
+                      </Suspense>
                     ) : (
                       <SchemaField
                         typePath={typePath}
@@ -1182,4 +1309,4 @@ export function InspectorPanel({
       )}
     </div>
   );
-}
+});

@@ -1,6 +1,6 @@
-import { normalizeAudioGraphPath } from "./audioGraph.ts";
-import { normalizeVfxPath } from "./vfx.ts";
-import { normalizeVisualScriptPath } from "./visualScript.ts";
+import { normalizeAudioGraphPath } from "./audioGraphMeta.ts";
+import { normalizeVfxPath } from "./vfxMeta.ts";
+import { normalizeVisualScriptPath } from "./visualScriptMeta.ts";
 
 export type CreatableObjectKind =
   | "model"

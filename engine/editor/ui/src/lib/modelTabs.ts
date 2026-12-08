@@ -22,6 +22,7 @@ export function useModelTabs(project: string | null, onError: (error: string) =>
   const [active, setActive] = useState<string | null>(null);
   const projectRef = useRef<string | null>(project);
   projectRef.current = project;
+  const prevProjectRef = useRef<string | null>(project);
   const openedTokensRef = useRef<Map<string, { project: string; uuid: string }>>(new Map());
 
   // Immediately unmap any native Blender child windows on webview mount/reload
@@ -39,6 +40,8 @@ export function useModelTabs(project: string | null, onError: (error: string) =>
   }, [tabs]);
 
   useEffect(() => {
+    const previousProject = prevProjectRef.current;
+    prevProjectRef.current = project;
     openedTokensRef.current.clear();
 
     if (!isTauri()) {
@@ -50,7 +53,9 @@ export function useModelTabs(project: string | null, onError: (error: string) =>
     if (!project) {
       setTabs([]);
       setActive(null);
-      void invoke("hide_model_tabs").catch(() => {});
+      if (previousProject !== null) {
+        void invoke("hide_model_tabs").catch(() => {});
+      }
       return;
     }
 

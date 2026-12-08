@@ -97,6 +97,14 @@ pub struct RuntimeCli {
     /// TCP port bound by the `WebSocket` IPC + frame server in `editor` mode.
     #[arg(long, default_value_t = DEFAULT_IPC_PORT)]
     pub ipc_port: u16,
+
+    /// Optional initial offscreen viewport width in pixels in `editor` mode.
+    #[arg(long)]
+    pub viewport_width: Option<u32>,
+
+    /// Optional initial offscreen viewport height in pixels in `editor` mode.
+    #[arg(long)]
+    pub viewport_height: Option<u32>,
 }
 
 impl RuntimeCli {
@@ -167,7 +175,10 @@ pub fn build_app_with_plugins(
 
     let mode = cli.effective_mode();
     let world_mode = cli.world_mode.unwrap_or(manifest.project.default_mode);
-    let enable_processor = mode != RuntimeMode::Headless && !options.headless_graphics;
+    // `engine_runtime` registers zero custom `AssetProcessor` transforms (only `engine_build`
+    // cooks assets via `AssetMode::Processed`), so keep `AssetMode::Unprocessed` to avoid
+    // duplicating every project asset into `.cache/ddc/processed/` and running a redundant watcher.
+    let enable_processor = false;
     let shared_registry = paths.as_ref().map_or_else(
         SharedAssetRegistry::default,
         |project_paths| {
@@ -380,6 +391,12 @@ pub fn build_app_with_plugins(
         mode == RuntimeMode::Editor,
     ));
     app.add_plugins(engine_terrain::EngineTerrainPlugin);
+    app.insert_resource(engine_net::NetOptions::from_settings(
+        manifest.defaults.networking,
+        mode != RuntimeMode::Editor,
+        mode == RuntimeMode::Editor,
+    ));
+    app.add_plugins(engine_net::EngineNetPlugin);
     engine_sdk::install(&mut app, plugins, mode == RuntimeMode::Editor)?;
     app.add_plugins(EngineScriptingPlugin);
     if mode != RuntimeMode::Headless {
@@ -421,8 +438,8 @@ pub fn build_app_with_plugins(
 
             app.insert_resource(ViewportConfig {
                 camera_mode: initial_camera_mode,
-                width: manifest.window.width,
-                height: manifest.window.height,
+                width: cli.viewport_width.unwrap_or(manifest.window.width),
+                height: cli.viewport_height.unwrap_or(manifest.window.height),
                 window_title: viewport_title,
                 ..Default::default()
             });
@@ -499,10 +516,16 @@ fn log_editor_host_boot(
     ipc_server: Option<Res<EditorIpcServer>>,
 ) {
     let brp_url = format!("http://{}:{}", bridge_config.host, bridge_config.brp_port);
+    let ipc_port = ipc_server
+        .as_deref()
+        .map_or(bridge_config.ipc_port, |server| server.bound_addr().port());
     let ipc_url = ipc_server
         .as_deref()
         .map(|server| format!("ws://{}", server.bound_addr()))
         .unwrap_or_else(|| "disabled".to_owned());
+
+    println!("[BV9_READY] brp={} ipc={}", bridge_config.brp_port, ipc_port);
+    let _ = std::io::Write::flush(&mut std::io::stdout());
 
     tracing::info!(
         project = %manifest.project.name,

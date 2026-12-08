@@ -7,6 +7,7 @@ import type {
 const HIDDEN_EDITOR_EXACT = new Set<string>([
   "engine_navigation::behavior::BehaviorTrace",
   "engine_navigation::agent::NavAgentState",
+  "engine_net::prediction::PredictedKinematics",
   "engine_world::origin::FloatingOriginState",
   "engine_core::guid::EntityGuid",
   "engine_scene::components::MeshPrimitive3d",
@@ -121,6 +122,40 @@ const CURATED_DEFAULTS: Record<string, unknown> = {
     terrain_entity: null,
     density_scale: 1.0,
     wind_scale: 1.0,
+  },
+  "engine_net::components::NetSession": {
+    net_config: null,
+    auto_start: true,
+    role: "ListenServer",
+    bind_address: "127.0.0.1:7777",
+    connect_address: "127.0.0.1:7777",
+    pie_loopback_clients: 1,
+  },
+  "engine_net::components::Replicated": {
+    net_id: 0,
+    owner: "Server",
+    replicate_transform: true,
+    replicate_visibility: true,
+    replicate_state: true,
+    priority: 100,
+    relevancy_radius: 0.0,
+    prefab_uuid: null,
+  },
+  "engine_net::components::ReplicatedState": {
+    values: {},
+  },
+  "engine_net::components::PredictedController": {
+    move_speed: 6.0,
+    sprint_multiplier: 1.5,
+    jump_speed: 8.0,
+    gravity: 20.0,
+    ground_y: 0.0,
+    mode_2d: false,
+    reconciliation_threshold: 0.02,
+    smoothing_rate: 14.0,
+  },
+  "engine_net::components::NetworkView": {
+    relevancy_scale: 1.0,
   },
   "engine_core::asset_id::AssetUuid": "00000000-0000-0000-0000-000000000000",
   "engine_scene::components::SceneCamera3d": {

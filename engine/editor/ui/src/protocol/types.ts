@@ -148,6 +148,10 @@ export type ClientIpcMessage =
       snap: GizmoSnapConfig;
     }
   | {
+      type: "set_viewport_paused";
+      paused: boolean;
+    }
+  | {
       type: "ping";
       nonce: number;
     };
@@ -398,6 +402,7 @@ export type AssetKind =
   | "world_partition"
   | "terrain"
   | "foliage"
+  | "net_config"
   | "unknown";
 
 export type TextureFilterMode = "linear" | "nearest";

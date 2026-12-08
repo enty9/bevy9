@@ -2,7 +2,7 @@ import {
   FRAME_HEADER_BYTES,
   PROTOCOL_VERSION,
   type DecodedViewportFrame,
-} from "./types";
+} from "./types.ts";
 
 const MAGIC_B = 0x42; // 'B'
 const MAGIC_V = 0x56; // 'V'

@@ -1,4 +1,11 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import {
+  memo,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type FormEvent,
+} from "react";
 import {
   FilePlus2,
   FolderOpen,
@@ -16,16 +23,29 @@ import {
   Undo2,
 } from "lucide-react";
 import { isRunningInTauri, type EngineHostStatus, type ProjectSummary } from "../lib/tauriBridge";
+import { metricsStore } from "../lib/metricsStore";
 import type { IpcConnectionState } from "../protocol/ipcClient";
 import type { BrpClient } from "../protocol/brpClient";
 import { GameplayControls } from "./GameplayControls";
 import type {
-  FrameMetrics,
   HistoryStatePayload,
   PieStatePayload,
   ViewportCameraMode,
   WorldMode,
 } from "../protocol/types";
+
+function ToolbarMetricsPill() {
+  const metrics = useSyncExternalStore(
+    metricsStore.subscribe,
+    metricsStore.getSnapshot,
+  );
+  return (
+    <span className="metric-pill" title="Viewport FPS / Scene entities">
+      {metrics.fps > 0 ? `${metrics.fps.toFixed(0)} FPS` : "-- FPS"} ·{" "}
+      {metrics.scene_entity_count}
+    </span>
+  );
+}
 
 interface ToolbarProps {
   brpClient: BrpClient | null;
@@ -43,7 +63,6 @@ interface ToolbarProps {
   historyState: HistoryStatePayload;
   pieState: PieStatePayload;
   pieBusy: boolean;
-  metrics: FrameMetrics;
   busy: boolean;
   onBrowseProject: () => void;
   onProjectSettings: () => void;
@@ -66,7 +85,7 @@ interface ToolbarProps {
   onResetLayout: () => void;
 }
 
-export function Toolbar({
+export const Toolbar = memo(function Toolbar({
   brpClient,
   projectKey,
   projectDisplayName,
@@ -82,7 +101,6 @@ export function Toolbar({
   historyState,
   pieState,
   pieBusy,
-  metrics,
   busy,
   onBrowseProject,
   onProjectSettings,
@@ -453,10 +471,7 @@ export function Toolbar({
         <span className={`badge ${connectionClass}`} title={`Engine Host: ${connectionLabel}`}>
           {connectionLabel}
         </span>
-        <span className="metric-pill" title="Viewport FPS / Scene entities">
-          {metrics.fps > 0 ? `${metrics.fps.toFixed(0)} FPS` : "-- FPS"} ·{" "}
-          {metrics.scene_entity_count}
-        </span>
+        <ToolbarMetricsPill />
 
         {hostStatus.state === "stopped" || hostStatus.state === "crashed" ? (
           <button
@@ -491,4 +506,4 @@ export function Toolbar({
       </div>
     </header>
   );
-}
+});

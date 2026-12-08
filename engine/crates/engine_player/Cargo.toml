@@ -13,6 +13,7 @@ workspace = true
 engine_navigation.workspace = true
 engine_world.workspace = true
 engine_terrain.workspace = true
+engine_net.workspace = true
 anyhow.workspace = true
 bevy = { workspace = true, features = ["2d", "3d", "serialize"] }
 bevy_settings.workspace = true

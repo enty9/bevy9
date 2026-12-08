@@ -501,3 +501,112 @@ fn terrain_heightfield_and_foliage_load_and_collide_from_pak() {
         "rolling ball must fall and stay supported by packaged terrain heightfield (ball={final_pos:?}, ground={ground_here})"
     );
 }
+
+#[test]
+fn network_server_and_client_replicate_from_pak() {
+    use bevy::prelude::Transform;
+    use engine_core::EntityGuidMap;
+    use engine_net::{
+        NetConfigAsset, NetRole, NetRuntime, NetValue, ReplicatedState, TransportAddr,
+    };
+    use engine_player::NetLaunchOverride;
+
+    let dir = package("sandbox_3d");
+    let (mut manifest, _) = engine_core::ProjectManifest::load_from_dir(dir.path()).unwrap();
+    manifest.project.startup_scene = "scenes/multiplayer_arena.level.ron".into();
+    manifest.defaults.networking.enabled = true;
+    manifest.save_to_file(dir.path().join("project.toml")).unwrap();
+
+    // 1. Boot authoritative Server from game.pak on an ephemeral UDP port.
+    let mut server = engine_player::build_game_with_options(
+        dir.path(),
+        true,
+        None,
+        &[],
+        &NetLaunchOverride {
+            role: Some(NetRole::Server),
+            bind_address: Some("127.0.0.1:0".to_owned()),
+            connect_address: None,
+        },
+    )
+    .expect("build server app from game.pak");
+    server.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+        Duration::from_secs_f64(1.0 / 60.0),
+    ));
+
+    // Wait for `.net.ron` asset to stream from `game.pak` and bind UDP listener.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let server_socket_addr = loop {
+        server.update();
+        let loaded_cfg = server
+            .world()
+            .resource::<Assets<NetConfigAsset>>()
+            .iter()
+            .any(|(_, a)| a.name == "Multiplayer Arena Profile");
+        if loaded_cfg
+            && let Some(TransportAddr::Udp(addr)) =
+                server.world().resource::<NetRuntime>().local_addr()
+        {
+            break addr;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "server did not load arena.net.ron from game.pak and bind UDP"
+        );
+        thread::sleep(Duration::from_millis(2));
+    };
+
+    // 2. Boot standalone Client from the exact same game.pak pointing at server's UDP address.
+    let mut client = engine_player::build_game_with_options(
+        dir.path(),
+        true,
+        None,
+        &[],
+        &NetLaunchOverride {
+            role: Some(NetRole::Client),
+            bind_address: None,
+            connect_address: Some(server_socket_addr.to_string()),
+        },
+    )
+    .expect("build client app from game.pak");
+    client.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+        Duration::from_secs_f64(1.0 / 60.0),
+    ));
+
+    let beacon_guid = EntityGuid::parse_str("ed400000-0000-4000-8000-000000000104").unwrap();
+    let client_beacon = client
+        .world()
+        .resource::<EntityGuidMap>()
+        .get_entity(beacon_guid)
+        .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut replicated_ok = false;
+    while Instant::now() < deadline {
+        server.update();
+        client.update();
+        let connected = client.world().resource::<NetRuntime>().is_connected();
+        let status_online = client
+            .world()
+            .get::<ReplicatedState>(client_beacon)
+            .and_then(|s| s.get("status"))
+            == Some(&NetValue::String("online".into()));
+        let moved = client
+            .world()
+            .get::<Transform>(client_beacon)
+            .is_some_and(|t| t.translation.x.abs() > 0.05);
+        if connected && status_online && moved {
+            replicated_ok = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+
+    assert!(
+        replicated_ok,
+        "client packaged from game.pak must connect over UDP and receive Server Beacon transform + ReplicatedState"
+    );
+
+    server.world_mut().resource_mut::<NetRuntime>().shutdown();
+    client.world_mut().resource_mut::<NetRuntime>().shutdown();
+}

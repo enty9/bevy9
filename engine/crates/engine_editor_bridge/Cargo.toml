@@ -13,6 +13,7 @@ workspace = true
 engine_navigation.workspace = true
 engine_world.workspace = true
 engine_terrain.workspace = true
+engine_net.workspace = true
 engine_sdk.workspace = true
 engine_assets = { workspace = true }
 engine_input = { workspace = true }

@@ -271,30 +271,32 @@ impl ScriptRuntime {
     }
 }
 
-/// Queue of physics collision and trigger events captured by Bevy observers for script dispatch.
+/// Queue of physics collision, trigger, and network RPC events captured by observers for script dispatch.
 #[derive(Resource, Default, Debug)]
 pub struct PendingScriptContacts {
     collisions: Vec<CollisionEvent>,
     triggers: Vec<TriggerEvent>,
+    rpcs: Vec<engine_net::IncomingRpc>,
 }
 
 impl PendingScriptContacts {
-    /// Clears all buffered collision and trigger contacts.
+    /// Clears all buffered collision, trigger, and RPC events.
     pub fn clear(&mut self) {
         self.collisions.clear();
         self.triggers.clear();
+        self.rpcs.clear();
     }
 
-    /// Returns the total number of queued contact events awaiting dispatch.
+    /// Returns the total number of queued contact and RPC events awaiting dispatch.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.collisions.len() + self.triggers.len()
+        self.collisions.len() + self.triggers.len() + self.rpcs.len()
     }
 
-    /// Returns `true` when no contact events are queued.
+    /// Returns `true` when no contact or RPC events are queued.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.collisions.is_empty() && self.triggers.is_empty()
+        self.collisions.is_empty() && self.triggers.is_empty() && self.rpcs.is_empty()
     }
 }
 
@@ -411,22 +413,38 @@ impl Plugin for EngineScriptingPlugin {
             app.insert_resource(watcher);
         }
 
+        let scripts_active =
+            |opts: Res<ScriptExecutionOptions>| opts.enabled || opts.reset_requested;
+        let hot_reload_active = |cfg: Option<Res<ScriptHotReloadConfig>>,
+                                 tracker: Option<Res<ScriptFileTracker>>| {
+            cfg.is_none_or(|c| c.enabled) && tracker.is_some_and(|t| t.tracked_count() > 0)
+        };
+
         app.add_observer(record_collision_event)
             .add_observer(dispatch_animation_event)
+            .add_observer(record_incoming_rpc_event)
             .add_observer(record_trigger_event)
             .add_systems(
                 Update,
-                (poll_script_hot_reload_system, run_update_scripts_system)
+                (
+                    poll_script_hot_reload_system.run_if(hot_reload_active),
+                    run_update_scripts_system.run_if(scripts_active),
+                )
                     .chain()
                     .in_set(EngineSet::Gameplay),
             )
             .add_systems(
                 FixedUpdate,
-                run_fixed_update_scripts_system.in_set(EngineFixedSet::ScriptFixed),
+                run_fixed_update_scripts_system
+                    .run_if(scripts_active)
+                    .in_set(EngineFixedSet::ScriptFixed),
             )
             .add_systems(
                 FixedUpdate,
-                dispatch_physics_script_hooks_system.in_set(EngineFixedSet::Gameplay),
+                dispatch_physics_script_hooks_system
+                    .run_if(scripts_active)
+                    .after(engine_net::NetFixedSystems)
+                    .in_set(EngineFixedSet::Gameplay),
             );
     }
 }
@@ -449,6 +467,17 @@ fn dispatch_animation_event(event: On<engine_scene::ModelAnimationEvent>, mut co
             });
         }
     });
+}
+
+fn record_incoming_rpc_event(
+    event: On<engine_net::IncomingRpc>,
+    options: Option<Res<ScriptExecutionOptions>>,
+    mut pending: ResMut<PendingScriptContacts>,
+) {
+    if options.is_some_and(|opts| !opts.enabled) {
+        return;
+    }
+    pending.rpcs.push(event.event().clone());
 }
 
 fn record_collision_event(
@@ -745,12 +774,13 @@ pub fn dispatch_physics_script_hooks_system(world: &mut World) {
     if handle_pending_reset_and_sandbox(world, &mut runtime) {
         flush_pending_impulses(world);
 
-        let (collisions, triggers) = world
+        let (collisions, triggers, rpcs) = world
             .get_resource_mut::<PendingScriptContacts>()
             .map(|mut pending| {
                 (
                     std::mem::take(&mut pending.collisions),
                     std::mem::take(&mut pending.triggers),
+                    std::mem::take(&mut pending.rpcs),
                 )
             })
             .unwrap_or_default();
@@ -804,6 +834,34 @@ pub fn dispatch_physics_script_hooks_system(world: &mut World) {
                 event.dimension,
                 event.phase,
             );
+        }
+
+        for rpc in rpcs {
+            let targets: Vec<Entity> = if let Some(net_id) = rpc.entity_net_id {
+                world
+                    .get_resource::<engine_net::NetRuntime>()
+                    .and_then(|rt| rt.entity_for_net_id(net_id))
+                    .into_iter()
+                    .collect()
+            } else {
+                collect_script_entities(world)
+            };
+            let sender = rpc.sender.map_or(-1_i64, |c| c.0 as i64);
+            for entity in targets {
+                if world.get_entity(entity).is_ok() {
+                    invoke_entity_hook(
+                        world,
+                        &mut runtime,
+                        entity,
+                        ScriptHook::OnRpc,
+                        ScriptHookArgs::Rpc {
+                            name: rpc.name.clone(),
+                            sender,
+                            payload: rpc.payload.clone(),
+                        },
+                    );
+                }
+            }
         }
     }
 

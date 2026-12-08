@@ -58,7 +58,8 @@ pub struct InboundClientMessage {
 
 struct ClientSlot {
     control_tx: Sender<String>,
-    latest_frame: Arc<Mutex<Option<Vec<u8>>>>,
+    latest_frame: Arc<Mutex<Option<Arc<Vec<u8>>>>>,
+    viewport_paused: Arc<AtomicBool>,
 }
 
 /// Non-blocking `WebSocket` IPC server running on background threads and synced inside [`bevy_app::Update`].
@@ -116,6 +117,30 @@ impl EditorIpcServer {
         self.clients.lock().map_or(0, |guard| guard.len())
     }
 
+    /// Returns the number of connected `WebSocket` clients actively receiving viewport frames
+    /// (i.e. not paused via [`ClientIpcMessage::SetViewportPaused`]).
+    #[must_use]
+    pub fn active_viewport_client_count(&self) -> usize {
+        self.clients.lock().map_or(0, |guard| {
+            guard
+                .values()
+                .filter(|slot| !slot.viewport_paused.load(Ordering::Relaxed))
+                .count()
+        })
+    }
+
+    /// Sets the viewport frame pause state for a specific connected client.
+    pub fn set_client_viewport_paused(&self, client_id: u64, paused: bool) {
+        if let Ok(guard) = self.clients.lock()
+            && let Some(slot) = guard.get(&client_id)
+        {
+            slot.viewport_paused.store(paused, Ordering::Relaxed);
+            if paused && let Ok(mut latest) = slot.latest_frame.lock() {
+                *latest = None;
+            }
+        }
+    }
+
     /// Drains all inbound client messages queued since the last call.
     pub fn drain_inbound(&self) -> Vec<InboundClientMessage> {
         let mut out = Vec::new();
@@ -139,6 +164,9 @@ impl EditorIpcServer {
 
     /// Broadcasts a [`ServerIpcMessage`] to all connected clients.
     pub fn broadcast_message(&self, msg: &ServerIpcMessage) {
+        if self.client_count() == 0 {
+            return;
+        }
         let Ok(json) = serde_json::to_string(msg) else {
             return;
         };
@@ -149,15 +177,29 @@ impl EditorIpcServer {
         }
     }
 
-    /// Queues a binary `BV9F` frame for all connected clients, dropping older unsent frames per client.
-    pub fn broadcast_binary_frame(&self, frame_bytes: Vec<u8>) {
+    /// Queues a shared binary `BV9F` frame for all unpaused connected clients without cloning frame bytes.
+    pub fn broadcast_binary_frame_arc(&self, frame_bytes: Arc<Vec<u8>>) {
         if let Ok(guard) = self.clients.lock() {
+            if guard.is_empty() {
+                return;
+            }
             for slot in guard.values() {
+                if slot.viewport_paused.load(Ordering::Relaxed) {
+                    continue;
+                }
                 if let Ok(mut latest) = slot.latest_frame.lock() {
-                    *latest = Some(frame_bytes.clone());
+                    *latest = Some(Arc::clone(&frame_bytes));
                 }
             }
         }
+    }
+
+    /// Queues a binary `BV9F` frame for all unpaused connected clients, dropping older unsent frames per client.
+    pub fn broadcast_binary_frame(&self, frame_bytes: Vec<u8>) {
+        if self.active_viewport_client_count() == 0 {
+            return;
+        }
+        self.broadcast_binary_frame_arc(Arc::new(frame_bytes));
     }
 }
 
@@ -199,7 +241,7 @@ fn run_accept_loop(
                 }
             }
             Err(err) if err.kind() == ErrorKind::WouldBlock => {
-                thread::sleep(Duration::from_millis(20));
+                thread::sleep(Duration::from_millis(2));
             }
             Err(err) => {
                 if !shutdown.load(Ordering::Relaxed) {
@@ -232,10 +274,11 @@ fn run_client_connection(
 
     let _ = ws
         .get_ref()
-        .set_read_timeout(Some(Duration::from_millis(5)));
+        .set_read_timeout(Some(Duration::from_millis(1)));
 
     let (control_tx, control_rx) = bounded::<String>(128);
-    let latest_frame = Arc::new(Mutex::new(None));
+    let latest_frame: Arc<Mutex<Option<Arc<Vec<u8>>>>> = Arc::new(Mutex::new(None));
+    let viewport_paused = Arc::new(AtomicBool::new(false));
 
     if let Ok(mut guard) = clients.lock() {
         guard.insert(
@@ -243,22 +286,13 @@ fn run_client_connection(
             ClientSlot {
                 control_tx: control_tx.clone(),
                 latest_frame: Arc::clone(&latest_frame),
+                viewport_paused: Arc::clone(&viewport_paused),
             },
         );
     }
 
     while !shutdown.load(Ordering::Relaxed) {
-        while let Ok(json_msg) = control_rx.try_recv() {
-            if ws.send(Message::text(json_msg)).is_err() {
-                shutdown_client(&mut ws, client_id, &clients);
-                return;
-            }
-        }
-
-        let pending_frame = latest_frame.lock().ok().and_then(|mut guard| guard.take());
-        if let Some(frame_bytes) = pending_frame
-            && ws.send(Message::binary(frame_bytes)).is_err()
-        {
+        if !flush_client_outbound(&mut ws, &control_rx, &latest_frame, &viewport_paused) {
             break;
         }
 
@@ -293,9 +327,37 @@ fn run_client_connection(
                 break;
             }
         }
+
+        if !flush_client_outbound(&mut ws, &control_rx, &latest_frame, &viewport_paused) {
+            break;
+        }
     }
 
     shutdown_client(&mut ws, client_id, &clients);
+}
+
+fn flush_client_outbound(
+    ws: &mut tungstenite::WebSocket<TcpStream>,
+    control_rx: &Receiver<String>,
+    latest_frame: &Arc<Mutex<Option<Arc<Vec<u8>>>>>,
+    viewport_paused: &AtomicBool,
+) -> bool {
+    while let Ok(json_msg) = control_rx.try_recv() {
+        if ws.send(Message::text(json_msg)).is_err() {
+            return false;
+        }
+    }
+
+    let pending_frame = latest_frame.lock().ok().and_then(|mut guard| guard.take());
+    if let Some(frame_arc) = pending_frame
+        && !viewport_paused.load(Ordering::Relaxed)
+    {
+        let frame_bytes = Arc::unwrap_or_clone(frame_arc);
+        if ws.send(Message::binary(frame_bytes)).is_err() {
+            return false;
+        }
+    }
+    true
 }
 
 fn shutdown_client(
@@ -396,6 +458,11 @@ pub(crate) fn process_ipc_inbound(world: &mut World) {
                     dirty.viewport_dirty = true;
                 }
             }
+            ClientIpcMessage::SetViewportPaused { paused } => {
+                if let Some(ipc) = world.get_resource::<EditorIpcServer>() {
+                    ipc.set_client_viewport_paused(client_id, paused);
+                }
+            }
             ClientIpcMessage::SetCameraMode { camera_mode } => {
                 let changed = if let Some(mut config) = world.get_resource_mut::<ViewportConfig>() {
                     if config.camera_mode != camera_mode {
@@ -438,27 +505,58 @@ pub(crate) fn process_ipc_inbound(world: &mut World) {
             }
         }
     }
-    if (world.resource::<EditorIpcServer>().client_count() == 0
+    let (client_count, active_viewport_clients) = {
+        let ipc = world.resource::<EditorIpcServer>();
+        (ipc.client_count(), ipc.active_viewport_client_count())
+    };
+    if let Some(channel) = world.get_resource::<ViewportFrameChannel>() {
+        channel.set_capture_enabled(active_viewport_clients > 0);
+    }
+
+    if (client_count == 0
         || world
             .get_resource::<ViewportConfig>()
             .is_some_and(|cfg| cfg.mode != ViewportMode::Offscreen))
+        && world
+            .get_resource::<ForwardedInput>()
+            .is_some_and(forwarded_input_is_non_empty)
         && let Some(mut input) = world.get_resource_mut::<ForwardedInput>()
     {
         *input = ForwardedInput::default();
     }
 }
 
+fn forwarded_input_is_non_empty(input: &ForwardedInput) -> bool {
+    input.keys.get_pressed().next().is_some()
+        || input.keys.get_just_pressed().next().is_some()
+        || input.keys.get_just_released().next().is_some()
+        || input.mouse.get_pressed().next().is_some()
+        || input.mouse.get_just_pressed().next().is_some()
+        || input.mouse.get_just_released().next().is_some()
+}
+
+fn parse_key_code_fast(code: &str) -> Option<KeyCode> {
+    let normalized = match code {
+        "MetaLeft" => "SuperLeft",
+        "MetaRight" => "SuperRight",
+        other => other,
+    };
+    let bytes = normalized.as_bytes();
+    if bytes.len() <= 60 && !bytes.contains(&b'"') && !bytes.contains(&b'\\') {
+        let mut buf = [0u8; 64];
+        buf[0] = b'"';
+        buf[1..1 + bytes.len()].copy_from_slice(bytes);
+        buf[1 + bytes.len()] = b'"';
+        serde_json::from_slice::<KeyCode>(&buf[..bytes.len() + 2]).ok()
+    } else {
+        serde_json::from_value::<KeyCode>(serde_json::Value::String(normalized.to_owned())).ok()
+    }
+}
+
 fn update_forwarded_input(input: &mut ForwardedInput, event: &ViewportInputEvent) {
     match event {
         ViewportInputEvent::Key { code, pressed, .. } => {
-            let code = match code.as_str() {
-                "MetaLeft" => "SuperLeft",
-                "MetaRight" => "SuperRight",
-                other => other,
-            };
-            if let Ok(code) =
-                serde_json::from_value::<KeyCode>(serde_json::Value::String(code.into()))
-            {
+            if let Some(code) = parse_key_code_fast(code.as_str()) {
                 if *pressed {
                     input.keys.press(code);
                 } else {
@@ -616,9 +714,14 @@ fn send_hello_snapshot(world: &mut World, client_id: u64, client_protocol_versio
 }
 
 pub(crate) fn publish_ipc_updates(world: &mut World) {
-    let client_count = world
+    let (client_count, active_viewport_clients) = world
         .get_resource::<EditorIpcServer>()
-        .map_or(0, EditorIpcServer::client_count);
+        .map_or((0, 0), |ipc| {
+            (ipc.client_count(), ipc.active_viewport_client_count())
+        });
+    if let Some(channel) = world.get_resource::<ViewportFrameChannel>() {
+        channel.set_capture_enabled(active_viewport_clients > 0);
+    }
 
     let (hierarchy_dirty, selection_dirty, viewport_dirty) =
         if let Some(mut dirty) = world.get_resource_mut::<BridgeDirtyFlags>() {
@@ -777,11 +880,13 @@ pub(crate) fn publish_ipc_updates(world: &mut World) {
         ipc.broadcast_message(&ServerIpcMessage::AssetsChanged { revision });
     }
 
-    if let Some(packet) = latest_packet {
+    if active_viewport_clients > 0
+        && let Some(packet) = latest_packet
+    {
         match encode_viewport_frame(&packet.header, &packet.pixels) {
             Ok(encoded) => {
                 if let Some(ipc) = world.get_resource::<EditorIpcServer>() {
-                    ipc.broadcast_binary_frame(encoded);
+                    ipc.broadcast_binary_frame_arc(Arc::new(encoded));
                 }
             }
             Err(err) => {
@@ -833,11 +938,15 @@ fn publish_periodic_metrics(world: &mut World) {
         return;
     }
 
-    let entity_count = world.query::<()>().iter(world).count();
-    let scene_entity_count = world
-        .query_filtered::<(), With<SceneEntity>>()
-        .iter(world)
-        .count();
+    let entity_count = world.entities().len() as usize;
+    let scene_entity_count = world.component_id::<SceneEntity>().map_or(0, |id| {
+        world
+            .archetypes()
+            .iter()
+            .filter(|arch| arch.contains(id))
+            .map(|arch| arch.len() as usize)
+            .sum()
+    });
 
     if let Some(ipc) = world.get_resource::<EditorIpcServer>() {
         ipc.broadcast_message(&ServerIpcMessage::Metrics {

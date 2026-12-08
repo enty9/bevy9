@@ -183,6 +183,25 @@ cd engine/editor/src-tauri && cargo tauri dev
 4. Выберите **Meadow Foliage** → в Inspector откроется **Foliage Instancing & Scatter**. Нажмите **Paint Foliage in Viewport** для кисти `Paint` / `Erase`, либо используйте **Scatter** (выбор вида, числа инстансов и seed), **Resnap** и каталог видов (процедурные `GrassClump`/`Bush`/`StylizedTree`/`Rock` или кастомный `.glb`/`.gltf`), затем **Save .foliage.ron**.
 5. Нажмите **Play (PIE)**: режим кисти автоматически отключается, **Rolling Ball** падает и катится по актуальной поверхности `Heightfield`, а **Stop** возвращает исходное состояние сцены. Новый ландшафт или слой растительности можно создать из контекстного меню **Content Browser → Create Asset → Terrain / Foliage** или перетащить `.terrain.ron`/`.foliage.ron` во вьюпорт.
 
+### Сетевая репликация и мультиплеер
+
+1. В `sandbox_3d` откройте **Project Settings → Networking & Replication**, включите **Enable network replication, RPCs & prediction** (`[networking] enabled = true`, `tick_rate = 60`, `snapshot_rate = 20`, `default_port = 7777`), сохраните настройки и перезапустите хост. Старые проекты без `[networking]` сохраняют прежнее поведение.
+2. Откройте [scenes/multiplayer_arena.level.ron](engine/samples/sandbox_3d/scenes/multiplayer_arena.level.ron). На сцене размещены:
+   - **Network Session** (`NetSession`), привязанный по UUID к профилю [arena.net.ron](engine/samples/sandbox_3d/assets/net/arena.net.ron) (`ListenServer`, 1 симулируемый loopback-клиент в PIE);
+   - **Predicted Player** (`Replicated` + `PredictedController` + `NetworkView`) с локальным предсказанием движения `WASD`/`Space` и серверной реконсиляцией;
+   - **Server Beacon** (`Replicated` + `ReplicatedState` + [net_beacon.rhai](engine/samples/sandbox_3d/assets/scripts/net_beacon.rhai)), демонстрирующий серверное перемещение, реплицируемое состояние (`net.set_state`), RPC-события (`net.send_entity_rpc` / `on_rpc`) и пространственную релевантность (`relevancy_radius = 25.0`).
+3. Выберите **Network Session** или **Server Beacon** в Outliner → в Inspector откроется панель **Networking & Replication** (статус роли, тик, подключённые пиры с RTT/потерями/трафиком, счётчик реконсиляций, живые пресеты **Network Conditioner** (`LAN`, `Broadband`, `Lossy Wi-Fi`, `Bad Mobile`) и форма отправки тестовых RPC, а также встроенный редактор `.net.ron`).
+4. Нажмите **Play (PIE)**: в панели **Networking & Replication** подключится симулируемый PIE-клиент, **Server Beacon** начнёт двигаться и обновит `status = "online"`, а кнопка **Send RPC** (`ping`) покажет ответ `pong` в журнале RPC. Переключайте **Pause / Step / Stop** — на **Stop** сессия чисто закрывается и возвращает исходные трансформации и `ReplicatedState`.
+5. Для экспортированного автономного плеера (`engine_player`) поддерживаются флаги запуска выделенного сервера и клиента по UDP:
+
+```bash
+# Авторитетный сервер
+./engine_player --headless --net-role server --net-bind 127.0.0.1:7777
+
+# Подключение клиента
+./engine_player --net-role client --net-connect 127.0.0.1:7777
+```
+
 ### Запуск standalone `engine_runtime`
 
 ```bash

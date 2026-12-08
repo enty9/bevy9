@@ -1,40 +1,53 @@
 //! Bevy Remote Protocol (BRP) plugin builder and custom engine RPC methods.
 
-use std::path::PathBuf;
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+};
 
 use bevy_asset::AssetServer;
 use bevy_camera::{visibility::Visibility, Camera};
 use bevy_color::Color;
-use bevy_ecs::{entity::Entity, hierarchy::ChildOf, name::Name, query::With, system::In, world::World};
+use bevy_ecs::{
+    entity::Entity,
+    hierarchy::ChildOf,
+    name::Name,
+    query::With,
+    resource::Resource,
+    system::In,
+    world::World,
+};
 use bevy_math::{Vec2, Vec3};
 use bevy_remote::{
-    builtin_methods::{parse, parse_some},
+    builtin_methods::{export_registry_types, parse, parse_some},
     error_codes,
     http::{Headers, RemoteHttpPlugin},
     BrpError, BrpResult, RemotePlugin,
 };
 use bevy_transform::components::{GlobalTransform, Transform};
 use engine_assets::{AssetError, AssetRegistry, ThumbnailService};
-use engine_core::{EntityGuid, EntityGuidMap, ProjectPaths, WorldMode};
+use engine_core::{AssetUuid, EntityGuid, EntityGuidMap, ProjectPaths, WorldMode};
 use engine_protocol::{
     AddComponentParams, AssetCreateFolderParams, AssetDeleteParams, AssetDeleteResult,
     AssetImportParams, AssetImportResult, AssetKind, AssetListParams, AssetMoveParams,
     AssetSpawnInViewportParams, AssetSpawnInViewportResult, AssetThumbnailParams,
-    AssetThumbnailResult, AssetUpdateSettingsParams, ComponentMutationResult, DeleteEntityParams,
-    DeleteEntityResult, HistoryStatePayload, PrefabApplyResult, PrefabInstanceActionParams,
-    PrefabListResult,
+    AssetThumbnailResult, AssetThumbnailsParams, AssetThumbnailsResult, AssetUpdateSettingsParams,
+    ComponentMutationResult, DeleteEntityParams, DeleteEntityResult, HistoryStatePayload,
+    PrefabApplyResult, PrefabFileEntry, PrefabInstanceActionParams, PrefabListResult,
     PrefabRevertParams, PrefabRevertResult, PrefabSaveParams, PrefabSaveResult, PrefabSpawnParams,
     PrefabSpawnResult, RemoveComponentParams, ReparentEntityParams, ReparentEntityResult,
     SceneLoadParams, SceneNewParams, SceneOperationResult, SceneSaveParams, SetComponentParams,
     SetViewportModeParams, SetViewportModeResult, SpawnPresetParams, SpawnPresetResult,
     ViewportCameraMode, WorldTreeResult, METHOD_ASSET_CREATE_FOLDER, METHOD_ASSET_DELETE,
     METHOD_ASSET_IMPORT, METHOD_ASSET_LIST, METHOD_ASSET_MOVE, METHOD_ASSET_RESCAN,
-    METHOD_ASSET_SPAWN_IN_VIEWPORT, METHOD_ASSET_THUMBNAIL, METHOD_ASSET_UPDATE_SETTINGS,
-    METHOD_COMPONENT_ADD, METHOD_COMPONENT_REMOVE, METHOD_COMPONENT_SET, METHOD_ENTITY_DELETE,
-    METHOD_ENTITY_REPARENT, METHOD_ENTITY_SPAWN_PRESET, METHOD_HISTORY_REDO, METHOD_HISTORY_STATE,
+    METHOD_ASSET_SPAWN_IN_VIEWPORT, METHOD_ASSET_THUMBNAIL, METHOD_ASSET_THUMBNAILS,
+    METHOD_ASSET_UPDATE_SETTINGS, METHOD_COMPONENT_ADD, METHOD_COMPONENT_REMOVE,
+    METHOD_COMPONENT_SET, METHOD_ENTITY_DELETE, METHOD_ENTITY_REPARENT,
+    METHOD_ENTITY_SPAWN_PRESET, METHOD_HEALTH, METHOD_HISTORY_REDO, METHOD_HISTORY_STATE,
     METHOD_HISTORY_UNDO, METHOD_PREFAB_APPLY, METHOD_PREFAB_LIST, METHOD_PREFAB_REVERT,
-    METHOD_PREFAB_SAVE, METHOD_PREFAB_SPAWN, METHOD_SCENE_LOAD, METHOD_SCENE_NEW, METHOD_SCENE_SAVE,
-    METHOD_VIEWPORT_SET_MODE, METHOD_WORLD_TREE,
+    METHOD_PREFAB_SAVE, METHOD_PREFAB_SPAWN, METHOD_REGISTRY_SCHEMA, METHOD_SCENE_LOAD,
+    METHOD_SCENE_NEW, METHOD_SCENE_SAVE, METHOD_VIEWPORT_SET_MODE, METHOD_WORLD_TREE,
 };
 use engine_render::{
     camera::{EditorCamera2d, EditorCamera3d},
@@ -63,10 +76,19 @@ use crate::{
     selection::{BridgeDirtyFlags, EditorSelection},
 };
 
+/// Maximum number of asset thumbnails serviced by a single [`METHOD_ASSET_THUMBNAILS`] call.
+pub const MAX_BATCH_THUMBNAILS: usize = 64;
+
+/// Cached JSON representation of the full Bevy type registry schema served by [`METHOD_REGISTRY_SCHEMA`].
+#[derive(Resource, Default, Debug, Clone)]
+pub struct CachedRegistrySchema(pub Option<Value>);
+
 /// Builds Bevy's [`RemotePlugin`] pre-configured with all custom `engine.*` RPC methods.
 #[must_use]
 pub fn build_remote_plugin() -> RemotePlugin {
     let remote = RemotePlugin::default()
+        .with_method_main(METHOD_HEALTH, handle_health)
+        .with_method_main(METHOD_REGISTRY_SCHEMA, handle_registry_schema)
         .with_method_main(METHOD_SCENE_NEW, handle_scene_new)
         .with_method_main(METHOD_SCENE_LOAD, handle_scene_load)
         .with_method_main(METHOD_SCENE_SAVE, handle_scene_save)
@@ -100,12 +122,14 @@ pub fn build_remote_plugin() -> RemotePlugin {
         .with_method_main(METHOD_ASSET_CREATE_FOLDER, handle_asset_create_folder)
         .with_method_main(METHOD_ASSET_UPDATE_SETTINGS, handle_asset_update_settings)
         .with_method_main(METHOD_ASSET_THUMBNAIL, handle_asset_thumbnail)
+        .with_method_main(METHOD_ASSET_THUMBNAILS, handle_asset_thumbnails)
         .with_method_main(METHOD_ASSET_SPAWN_IN_VIEWPORT, handle_asset_spawn_in_viewport)
         .with_method_main(METHOD_ASSET_RESCAN, handle_asset_rescan);
     let remote = crate::gameplay::register(crate::tilemaps::register(remote));
     let remote = crate::audio_graph::register(crate::vscript::register(remote));
     let remote = crate::vfx::register(remote);
     let remote = crate::terrain::register(remote);
+    let remote = crate::net::register(remote);
     crate::pie::register(remote)
 }
 
@@ -129,6 +153,30 @@ pub fn build_remote_http_plugin(config: &EditorBridgeConfig) -> RemoteHttpPlugin
 
 fn serialize_result<T: Serialize>(value: T) -> BrpResult {
     serde_json::to_value(value).map_err(BrpError::internal)
+}
+
+fn handle_health(In(_): In<Option<Value>>, _world: &World) -> BrpResult {
+    Ok(json!({ "ok": true }))
+}
+
+fn handle_registry_schema(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
+    let is_unfiltered = match params.as_ref() {
+        None | Some(Value::Null) => true,
+        Some(Value::Object(map)) => map.is_empty(),
+        _ => false,
+    };
+    if is_unfiltered {
+        if let Some(cached) = world
+            .get_resource::<CachedRegistrySchema>()
+            .and_then(|cache| cache.0.as_ref())
+        {
+            return Ok(cached.clone());
+        }
+        let schema = export_registry_types(In(None), world)?;
+        world.get_resource_or_init::<CachedRegistrySchema>().0 = Some(schema.clone());
+        return Ok(schema);
+    }
+    export_registry_types(In(params), world)
 }
 
 fn handle_profiler_sample(In(_): In<Option<Value>>, world: &World) -> BrpResult {
@@ -724,6 +772,9 @@ fn handle_prefab_save(In(params): In<Option<Value>>, world: &mut World) -> BrpRe
     )
     .map_err(BrpError::internal)?;
 
+    if let Some(mut registry) = world.get_resource_mut::<AssetRegistry>() {
+        let _ = registry.rescan_paths(core::slice::from_ref(&abs_path));
+    }
     mark_mutation_dirty(world, true, Some(params.root_guid));
 
     serialize_result(PrefabSaveResult {
@@ -900,7 +951,63 @@ fn handle_prefab_list(In(_params): In<Option<Value>>, world: &mut World) -> BrpR
         .or_else(|| std::env::current_dir().ok())
         .unwrap_or_default();
 
-    let prefabs = list_prefab_files(&search_root);
+    let prefabs = if let Some(registry) = world.get_resource::<AssetRegistry>() {
+        let mut by_rel: BTreeMap<String, PrefabFileEntry> = BTreeMap::new();
+        registry.for_each_asset(|rec, abs_path| {
+            if rec.kind != AssetKind::Prefab {
+                return;
+            }
+            let name = rec
+                .name
+                .strip_suffix(".prefab.ron")
+                .unwrap_or(&rec.name)
+                .to_owned();
+            let relative_path = normalize_prefab_path(&abs_path, Some(&search_root));
+            by_rel.insert(
+                relative_path.clone(),
+                PrefabFileEntry {
+                    name,
+                    relative_path,
+                    absolute_path: abs_path.display().to_string(),
+                },
+            );
+        });
+
+        // Also include prefabs saved in top-level `prefabs/`, `scenes/`, or project root without walking `assets/` or `target/`.
+        let assets_dir = registry.assets_dir();
+        for extra_dir in [search_root.join("prefabs"), search_root.join("scenes")] {
+            if extra_dir.is_dir() && extra_dir != assets_dir {
+                for entry in list_prefab_files(&extra_dir) {
+                    let abs_path = Path::new(&entry.absolute_path);
+                    let relative_path = normalize_prefab_path(abs_path, Some(&search_root));
+                    by_rel.entry(relative_path.clone()).or_insert(PrefabFileEntry {
+                        name: entry.name,
+                        relative_path,
+                        absolute_path: entry.absolute_path,
+                    });
+                }
+            }
+        }
+        if let Ok(read_dir) = fs::read_dir(&search_root) {
+            for entry in read_dir.flatten() {
+                let path = entry.path();
+                if path.is_file()
+                    && let Some(file_name) = path.file_name().and_then(|s| s.to_str())
+                    && let Some(stem) = file_name.strip_suffix(".prefab.ron")
+                {
+                    let relative_path = normalize_prefab_path(&path, Some(&search_root));
+                    by_rel.entry(relative_path.clone()).or_insert(PrefabFileEntry {
+                        name: stem.to_owned(),
+                        relative_path,
+                        absolute_path: path.display().to_string(),
+                    });
+                }
+            }
+        }
+        by_rel.into_values().collect()
+    } else {
+        list_prefab_files(&search_root)
+    };
     serialize_result(PrefabListResult { prefabs })
 }
 
@@ -1070,6 +1177,43 @@ fn handle_asset_thumbnail(In(params): In<Option<Value>>, world: &mut World) -> B
         ready: data_url.is_some(),
         data_url,
     })
+}
+
+fn handle_asset_thumbnails(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
+    let params: AssetThumbnailsParams = parse_some(params)?;
+    let shared = world
+        .get_resource::<AssetRegistry>()
+        .map(AssetRegistry::shared)
+        .ok_or_else(|| BrpError::resource_not_present("AssetRegistry"))?;
+
+    let mut resolved = Vec::with_capacity(params.uuids.len().min(MAX_BATCH_THUMBNAILS));
+    for uuid in params.uuids.into_iter().take(MAX_BATCH_THUMBNAILS) {
+        let entry = shared.get(uuid).zip(shared.resolve_abs_path(uuid));
+        resolved.push((uuid, entry));
+    }
+
+    let mut thumbnails: BTreeMap<AssetUuid, AssetThumbnailResult> = BTreeMap::new();
+    let mut service = world.get_resource_mut::<ThumbnailService>();
+    for (uuid, record_opt) in resolved {
+        let data_url = if let (Some((record, abs_path)), Some(svc)) =
+            (record_opt, service.as_deref_mut())
+        {
+            svc.request_for_record(&record, abs_path);
+            svc.get_data_url(uuid, &record.source_hash)
+        } else {
+            None
+        };
+        thumbnails.insert(
+            uuid,
+            AssetThumbnailResult {
+                uuid,
+                ready: data_url.is_some(),
+                data_url,
+            },
+        );
+    }
+
+    serialize_result(AssetThumbnailsResult { thumbnails })
 }
 
 fn resolve_viewport_drop_position(
@@ -1323,6 +1467,23 @@ fn handle_asset_spawn_in_viewport(In(params): In<Option<Value>>, world: &mut Wor
                 ))
                 .id();
             (entity, guid, format!("Spawn Foliage {stem}"))
+        }
+        AssetKind::NetConfig => {
+            let guid = EntityGuid::new();
+            let entity = world
+                .spawn((
+                    SceneEntity,
+                    guid,
+                    Name::new(stem.clone()),
+                    Transform::from_translation(pos),
+                    Visibility::default(),
+                    engine_net::NetSession {
+                        net_config: Some(params.uuid),
+                        ..Default::default()
+                    },
+                ))
+                .id();
+            (entity, guid, format!("Spawn NetSession {stem}"))
         }
         AssetKind::Scene
         | AssetKind::NavMesh

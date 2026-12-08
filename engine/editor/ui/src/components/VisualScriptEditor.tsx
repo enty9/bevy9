@@ -1739,12 +1739,12 @@ export function VisualScriptEditor({
 
   // Poll live PIE runtime diagnostics while PIE is active and this tab is visible
   useEffect(() => {
-    if (!loaded || !brpClient || !pieActive) return;
+    if (!loaded || !brpClient || !pieActive || !active) return;
     const interval = window.setInterval(() => {
       void refreshDiagnostics();
     }, 900);
     return () => window.clearInterval(interval);
-  }, [loaded, brpClient, pieActive, refreshDiagnostics]);
+  }, [loaded, brpClient, pieActive, active, refreshDiagnostics]);
 
   const handleSave = useCallback(async () => {
     if (!brpClient || busy || !loaded) return;

@@ -106,6 +106,10 @@ fn cli_parses_headless_and_editor_flags() {
         "16702",
         "--ipc-port",
         "16704",
+        "--viewport-width",
+        "1600",
+        "--viewport-height",
+        "900",
     ])
     .expect("editor CLI args should parse");
     assert_eq!(editor_cli.effective_mode(), RuntimeMode::Editor);
@@ -117,6 +121,8 @@ fn cli_parses_headless_and_editor_flags() {
     );
     assert_eq!(editor_cli.brp_port, 16702);
     assert_eq!(editor_cli.ipc_port, 16704);
+    assert_eq!(editor_cli.viewport_width, Some(1600));
+    assert_eq!(editor_cli.viewport_height, Some(900));
 }
 
 #[test]
@@ -133,6 +139,8 @@ fn headless_empty_project_runs_and_exits() {
         world_mode: None,
         brp_port: DEFAULT_BRP_PORT,
         ipc_port: DEFAULT_IPC_PORT,
+        viewport_width: None,
+        viewport_height: None,
     };
 
     let mut app = build_app_with_options(
@@ -205,6 +213,8 @@ fn headless_sandbox_3d_and_2d_load_startup_scenes() {
             world_mode: None,
             brp_port: DEFAULT_BRP_PORT,
             ipc_port: DEFAULT_IPC_PORT,
+            viewport_width: None,
+            viewport_height: None,
         };
 
         let mut app = build_app_with_options(
@@ -325,6 +335,8 @@ fn sandbox_3d_and_2d_rhai_scripts_compile_and_simulate_without_errors() {
             world_mode: None,
             brp_port: DEFAULT_BRP_PORT,
             ipc_port: DEFAULT_IPC_PORT,
+            viewport_width: None,
+            viewport_height: None,
         };
         let mut app = build_app_with_options(
             &cli,
@@ -455,6 +467,8 @@ fn sandbox_3d_and_2d_rhai_scripts_compile_and_simulate_without_errors() {
             world_mode: None,
             brp_port: DEFAULT_BRP_PORT,
             ipc_port: DEFAULT_IPC_PORT,
+            viewport_width: None,
+            viewport_height: None,
         };
         let mut app = build_app_with_options(
             &cli,
@@ -681,6 +695,8 @@ fn editor_mode_boots_and_passes_brp_readiness_for_both_sandboxes() {
             world_mode: None,
             brp_port,
             ipc_port,
+            viewport_width: Some(1024),
+            viewport_height: Some(640),
         };
 
         let mut app = build_app_with_options(

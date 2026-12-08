@@ -21,6 +21,117 @@ pub struct RuntimeDefaults {
     pub world_partition: WorldPartitionSettings,
     /// Optional Terrain heightfields and GPU-instanced Foliage subsystem (`[terrain]`).
     pub terrain: TerrainSettings,
+    /// Optional client/server networking, replication, RPC, and prediction defaults (`[networking]`).
+    pub networking: NetworkSettings,
+}
+
+/// Minimum allowed fixed network simulation tick rate (Hz) in `project.toml`.
+pub const MIN_NET_TICK_RATE: u16 = 10;
+/// Maximum allowed fixed network simulation tick rate (Hz) in `project.toml`.
+pub const MAX_NET_TICK_RATE: u16 = 128;
+/// Minimum allowed authoritative snapshot broadcast rate (Hz) in `project.toml`.
+pub const MIN_NET_SNAPSHOT_RATE: u16 = 5;
+/// Maximum allowed authoritative snapshot broadcast rate (Hz) in `project.toml`.
+pub const MAX_NET_SNAPSHOT_RATE: u16 = 128;
+/// Minimum allowed concurrent client cap in `project.toml`.
+pub const MIN_NET_MAX_CLIENTS: u16 = 1;
+/// Maximum allowed concurrent client cap in `project.toml`.
+pub const MAX_NET_MAX_CLIENTS: u16 = 256;
+/// Maximum allowed snapshot interpolation delay in milliseconds.
+pub const MAX_NET_INTERPOLATION_DELAY_MS: u16 = 1_000;
+/// Minimum allowed client input prediction history length in ticks.
+pub const MIN_NET_PREDICTION_TICKS: u16 = 4;
+/// Maximum allowed client input prediction history length in ticks.
+pub const MAX_NET_PREDICTION_TICKS: u16 = 256;
+/// Minimum allowed non-privileged default UDP port in `project.toml`.
+pub const MIN_NET_DEFAULT_PORT: u16 = 1024;
+/// Minimum allowed UDP datagram MTU payload bytes in `project.toml`.
+pub const MIN_NET_MTU_BYTES: u16 = 512;
+/// Maximum allowed UDP datagram MTU payload bytes in `project.toml`.
+pub const MAX_NET_MTU_BYTES: u16 = 1_472;
+
+/// Network replication, RPC, and client-side prediction defaults (`[networking]`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NetworkSettings {
+    /// Enables the `engine_net` replication, RPC, and prediction subsystem.
+    pub enabled: bool,
+    /// Fixed network simulation tick rate in Hz (`10..=128`).
+    pub tick_rate: u16,
+    /// Authoritative snapshot broadcast rate in Hz (`5..=128`, `<= tick_rate`).
+    pub snapshot_rate: u16,
+    /// Maximum simultaneous connected clients (`1..=256`).
+    pub max_clients: u16,
+    /// Remote entity snapshot interpolation delay in milliseconds (`0..=1000`).
+    pub interpolation_delay_ms: u16,
+    /// Maximum unacknowledged client inputs kept for prediction/reconciliation (`4..=256`).
+    pub max_prediction_ticks: u16,
+    /// Default UDP listen/connect port (`1024..=65535`).
+    pub default_port: u16,
+    /// Maximum UDP datagram payload size in bytes (`512..=1472`).
+    pub mtu_bytes: u16,
+}
+
+impl Default for NetworkSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            tick_rate: 60,
+            snapshot_rate: 20,
+            max_clients: 16,
+            interpolation_delay_ms: 100,
+            max_prediction_ticks: 64,
+            default_port: 7777,
+            mtu_bytes: 1_200,
+        }
+    }
+}
+
+impl NetworkSettings {
+    /// Rejects networking parameters outside supported protocol and simulation bounds.
+    pub fn validate(&self) -> Result<(), String> {
+        if !(MIN_NET_TICK_RATE..=MAX_NET_TICK_RATE).contains(&self.tick_rate) {
+            return Err(format!(
+                "networking.tick_rate must be between {MIN_NET_TICK_RATE} and {MAX_NET_TICK_RATE}"
+            ));
+        }
+        if !(MIN_NET_SNAPSHOT_RATE..=MAX_NET_SNAPSHOT_RATE).contains(&self.snapshot_rate)
+            || self.snapshot_rate > self.tick_rate
+        {
+            return Err(format!(
+                "networking.snapshot_rate must be between {MIN_NET_SNAPSHOT_RATE} and tick_rate ({})",
+                self.tick_rate
+            ));
+        }
+        if !(MIN_NET_MAX_CLIENTS..=MAX_NET_MAX_CLIENTS).contains(&self.max_clients) {
+            return Err(format!(
+                "networking.max_clients must be between {MIN_NET_MAX_CLIENTS} and {MAX_NET_MAX_CLIENTS}"
+            ));
+        }
+        if self.interpolation_delay_ms > MAX_NET_INTERPOLATION_DELAY_MS {
+            return Err(format!(
+                "networking.interpolation_delay_ms must be <= {MAX_NET_INTERPOLATION_DELAY_MS}"
+            ));
+        }
+        if !(MIN_NET_PREDICTION_TICKS..=MAX_NET_PREDICTION_TICKS)
+            .contains(&self.max_prediction_ticks)
+        {
+            return Err(format!(
+                "networking.max_prediction_ticks must be between {MIN_NET_PREDICTION_TICKS} and {MAX_NET_PREDICTION_TICKS}"
+            ));
+        }
+        if self.default_port < MIN_NET_DEFAULT_PORT {
+            return Err(format!(
+                "networking.default_port must be >= {MIN_NET_DEFAULT_PORT}"
+            ));
+        }
+        if !(MIN_NET_MTU_BYTES..=MAX_NET_MTU_BYTES).contains(&self.mtu_bytes) {
+            return Err(format!(
+                "networking.mtu_bytes must be between {MIN_NET_MTU_BYTES} and {MAX_NET_MTU_BYTES}"
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Minimum allowed instanced foliage budget per Foliage component in `project.toml`.
@@ -352,5 +463,41 @@ mod tests {
         let fw_toml: RuntimeDefaults =
             toml::from_str("[audio]\nbackend = \"firewheel\"\n").expect("fw toml should parse");
         assert_eq!(fw_toml.audio.backend, AudioBackendKind::Firewheel);
+    }
+
+    #[test]
+    fn network_settings_default_and_validate() {
+        let legacy: RuntimeDefaults = toml::from_str("").expect("empty defaults should parse");
+        assert!(!legacy.networking.enabled);
+        assert_eq!(legacy.networking.tick_rate, 60);
+        assert_eq!(legacy.networking.snapshot_rate, 20);
+        assert_eq!(legacy.networking.max_clients, 16);
+        assert_eq!(legacy.networking.interpolation_delay_ms, 100);
+        assert_eq!(legacy.networking.max_prediction_ticks, 64);
+        assert_eq!(legacy.networking.default_port, 7777);
+        assert_eq!(legacy.networking.mtu_bytes, 1_200);
+        assert!(legacy.networking.validate().is_ok());
+
+        let parsed: RuntimeDefaults = toml::from_str(
+            "[networking]\nenabled = true\ntick_rate = 64\nsnapshot_rate = 32\nmax_clients = 32\ninterpolation_delay_ms = 80\nmax_prediction_ticks = 96\ndefault_port = 9001\nmtu_bytes = 1350\n",
+        )
+        .expect("networking table should parse");
+        assert!(parsed.networking.enabled);
+        assert_eq!(parsed.networking.tick_rate, 64);
+        assert_eq!(parsed.networking.snapshot_rate, 32);
+        assert_eq!(parsed.networking.max_clients, 32);
+        assert!(parsed.networking.validate().is_ok());
+
+        for bad in [
+            NetworkSettings { tick_rate: 5, ..Default::default() },
+            NetworkSettings { tick_rate: 30, snapshot_rate: 60, ..Default::default() },
+            NetworkSettings { max_clients: 0, ..Default::default() },
+            NetworkSettings { interpolation_delay_ms: 2000, ..Default::default() },
+            NetworkSettings { max_prediction_ticks: 2, ..Default::default() },
+            NetworkSettings { default_port: 80, ..Default::default() },
+            NetworkSettings { mtu_bytes: 256, ..Default::default() },
+        ] {
+            assert!(bad.validate().is_err(), "expected invalid: {bad:?}");
+        }
     }
 }

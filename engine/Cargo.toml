@@ -12,6 +12,7 @@ members = [
   "crates/engine_navigation",
   "crates/engine_world",
   "crates/engine_terrain",
+  "crates/engine_net",
   "crates/engine_render",
   "crates/engine_scene",
   "crates/engine_scripting",
@@ -54,6 +55,7 @@ engine_vfx = { path = "crates/engine_vfx" }
 engine_navigation = { path = "crates/engine_navigation" }
 engine_world = { path = "crates/engine_world" }
 engine_terrain = { path = "crates/engine_terrain" }
+engine_net = { path = "crates/engine_net" }
 engine_render = { path = "crates/engine_render" }
 engine_scene = { path = "crates/engine_scene" }
 engine_scripting = { path = "crates/engine_scripting" }
@@ -118,7 +120,14 @@ uuid = { version = "1.26", features = ["v4", "serde"] }
 walkdir = "2.5"
 
 [profile.dev]
-opt-level = 0
+opt-level = 1
+debug = "line-tables-only"
 
 [profile.dev.package."*"]
-opt-level = 1
+opt-level = 2
+debug = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

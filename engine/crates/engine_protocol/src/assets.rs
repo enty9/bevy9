@@ -35,6 +35,8 @@ pub enum AssetKind {
     Terrain,
     /// GPU-instanced foliage species and scatter asset (`.foliage.ron`).
     Foliage,
+    /// Network replication, RPC policy, and prediction profile asset (`.net.ron`).
+    NetConfig,
     /// Unrecognized or generic project file.
     #[default]
     Unknown,
@@ -172,6 +174,7 @@ impl AssetImportSettings {
             | AssetKind::WorldPartition
             | AssetKind::Terrain
             | AssetKind::Foliage
+            | AssetKind::NetConfig
             | AssetKind::Unknown => Self::Generic,
         }
     }

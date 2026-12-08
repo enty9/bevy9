@@ -1,12 +1,12 @@
 import { useContext, useEffect, useRef, useState, type DragEvent as ReactDragEvent } from "react";
-import { InspectorWidgets } from "./ExtensionPanel";
+import { InspectorWidgets } from "../lib/inspectorWidgetsContext";
 import { AudioWaveform, FileCode2, Plus, RotateCcw, Trash2, X } from "lucide-react";
 import {
   clearDraggedAsset,
   isAssetDragActive,
   readDraggedAssetFromEvent,
 } from "../lib/assetDrag";
-import { isAudioGraphPath, isValidAudioParamName } from "../lib/audioGraph";
+import { isAudioGraphPath, isValidAudioParamName } from "../lib/audioGraphMeta";
 import { buildColorValue, extractColorInfo, hexToRgba, rgbaToHex } from "../lib/color";
 import { eulerDegToQuat, quatToEulerDeg } from "../lib/math";
 import {
@@ -293,6 +293,9 @@ function inferAssetKindFilter(
   }
   if (parentTypePath?.endsWith("::Foliage") && fieldLabel === "asset") {
     return "foliage";
+  }
+  if (parentTypePath?.endsWith("::NetSession") && fieldLabel === "net_config") {
+    return "net_config";
   }
   if (parentTypePath?.includes("Collider2D") && fieldLabel === "asset") {
     return "tilemap";

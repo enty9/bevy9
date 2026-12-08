@@ -2,7 +2,8 @@
 
 use core::time::Duration;
 use std::{
-    path::Path,
+    collections::HashSet,
+    path::{Path, PathBuf},
     time::Instant,
 };
 
@@ -12,18 +13,27 @@ use bevy_ecs::{
     system::{Res, ResMut},
 };
 use crossbeam_channel::{unbounded, Receiver};
-use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use notify::{event::ModifyKind, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
 use crate::{meta::is_ignored_file, registry::AssetRegistry};
 
 const RESCAN_DEBOUNCE: Duration = Duration::from_millis(150);
+const MAX_INCREMENTAL_PATHS: usize = 32;
+
+#[derive(Debug)]
+enum WatchNotification {
+    Paths(Vec<PathBuf>),
+    FullRescan,
+}
 
 /// ECS resource holding a live OS file-watcher monitoring the project `assets/` and `scenes/` directories.
 #[derive(Resource)]
 pub struct AssetWatcherResource {
     _watcher: RecommendedWatcher,
-    rx: Receiver<()>,
+    rx: Receiver<WatchNotification>,
     pending_rescan_at: Option<Instant>,
+    pending_paths: HashSet<PathBuf>,
+    needs_full_rescan: bool,
 }
 
 impl AssetWatcherResource {
@@ -37,9 +47,25 @@ impl AssetWatcherResource {
             if matches!(event.kind, EventKind::Access(_)) {
                 return;
             }
-            let relevant = event.paths.iter().any(|p| !is_ignored_file(p));
-            if relevant {
-                let _ = tx.send(());
+            let relevant: Vec<PathBuf> = event
+                .paths
+                .into_iter()
+                .filter(|p| !is_ignored_file(p))
+                .collect();
+            if relevant.is_empty() {
+                return;
+            }
+            let requires_full = matches!(
+                event.kind,
+                EventKind::Remove(_)
+                    | EventKind::Modify(ModifyKind::Name(_))
+                    | EventKind::Other
+                    | EventKind::Any
+            ) || relevant.iter().any(|p| p.is_dir() || !p.exists());
+            if requires_full {
+                let _ = tx.send(WatchNotification::FullRescan);
+            } else {
+                let _ = tx.send(WatchNotification::Paths(relevant));
             }
         })?;
 
@@ -56,6 +82,8 @@ impl AssetWatcherResource {
             _watcher: watcher,
             rx,
             pending_rescan_at: None,
+            pending_paths: HashSet::new(),
+            needs_full_rescan: false,
         })
     }
 }
@@ -71,8 +99,26 @@ pub fn poll_asset_watcher_system(
     };
 
     let mut received = false;
-    while watcher.rx.try_recv().is_ok() {
+    while let Ok(notification) = watcher.rx.try_recv() {
         received = true;
+        match notification {
+            WatchNotification::FullRescan => {
+                watcher.needs_full_rescan = true;
+                watcher.pending_paths.clear();
+            }
+            WatchNotification::Paths(paths) => {
+                if !watcher.needs_full_rescan {
+                    for path in paths {
+                        watcher.pending_paths.insert(path);
+                        if watcher.pending_paths.len() > MAX_INCREMENTAL_PATHS {
+                            watcher.needs_full_rescan = true;
+                            watcher.pending_paths.clear();
+                            break;
+                        }
+                    }
+                }
+            }
+        }
     }
     if received {
         watcher.pending_rescan_at = Some(Instant::now() + RESCAN_DEBOUNCE);
@@ -86,8 +132,17 @@ pub fn poll_asset_watcher_system(
         return;
     }
     watcher.pending_rescan_at = None;
+    let full = watcher.needs_full_rescan;
+    watcher.needs_full_rescan = false;
+    let changed_paths: Vec<PathBuf> = watcher.pending_paths.drain().collect();
 
-    match registry.scan_all() {
+    let scan_result = if full || changed_paths.is_empty() {
+        registry.scan_all()
+    } else {
+        registry.rescan_paths(&changed_paths)
+    };
+
+    match scan_result {
         Ok(report) => {
             if !report.modified_paths.is_empty()
                 && let Some(server) = asset_server.as_deref()
@@ -100,6 +155,7 @@ pub fn poll_asset_watcher_system(
                 tracing::debug!(
                     assets = report.total_assets,
                     modified = report.modified_paths.len(),
+                    incremental = !full && !changed_paths.is_empty(),
                     "AssetRegistry rescan complete"
                 );
             }

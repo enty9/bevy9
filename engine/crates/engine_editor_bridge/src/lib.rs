@@ -9,6 +9,7 @@ pub mod config;
 mod gameplay;
 pub mod history;
 pub mod ipc_server;
+mod net;
 pub mod picking;
 pub mod pie;
 pub mod selection;
@@ -74,6 +75,7 @@ impl Plugin for EditorBridgePlugin {
             .init_resource::<EditorHoveredEntity>()
             .init_resource::<EditorHistory>()
             .init_resource::<PieSessionState>()
+            .init_resource::<brp::CachedRegistrySchema>()
             .init_resource::<selection::BridgeDirtyFlags>()
             .init_resource::<ipc_server::LastBroadcastViewport>()
             .init_resource::<ipc_server::MetricsPublishState>();
@@ -122,6 +124,7 @@ impl Plugin for EditorBridgePlugin {
                 engine_scene::ModelAnimationSystems,
                 engine_navigation::NavigationSystems,
                 engine_world::StreamingSystems,
+                engine_net::NetFixedSystems,
             )
                 .run_if(|session: Res<PieSessionState>| session.is_simulating()),
         );

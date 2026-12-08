@@ -1,8 +1,9 @@
-import { createContext, useEffect, useState } from "react";
-import { EMPTY_EXTENSIONS, tableRows, type ExtensionTab } from "../lib/editorExtensions";
+import { useEffect, useState } from "react";
+import { tableRows, type ExtensionTab } from "../lib/editorExtensions";
+import { InspectorWidgets } from "../lib/inspectorWidgetsContext";
 import type { BrpClient } from "../protocol/brpClient";
 
-export const InspectorWidgets = createContext(EMPTY_EXTENSIONS.inspectors);
+export { InspectorWidgets };
 
 export function ExtensionPanel({ client, method, tab }: { client: BrpClient; method: `game.${string}`; tab: ExtensionTab }) {
   const [revision, setRevision] = useState(0);

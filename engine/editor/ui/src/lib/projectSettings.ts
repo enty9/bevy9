@@ -40,6 +40,28 @@ export const DEFAULT_TERRAIN_PROJECT_SETTINGS: TerrainProjectSettings = {
   max_foliage_instances: 32768,
 };
 
+export interface NetworkProjectSettings {
+  enabled: boolean;
+  tick_rate: number;
+  snapshot_rate: number;
+  max_clients: number;
+  interpolation_delay_ms: number;
+  max_prediction_ticks: number;
+  default_port: number;
+  mtu_bytes: number;
+}
+
+export const DEFAULT_NETWORK_PROJECT_SETTINGS: NetworkProjectSettings = {
+  enabled: false,
+  tick_rate: 60,
+  snapshot_rate: 20,
+  max_clients: 16,
+  interpolation_delay_ms: 100,
+  max_prediction_ticks: 64,
+  default_port: 7777,
+  mtu_bytes: 1200,
+};
+
 export interface ProjectSettings {
   project: { default_mode: WorldMode; startup_scene: string; input_mapping?: string };
   render: { profile: RenderProfile };
@@ -49,6 +71,7 @@ export interface ProjectSettings {
   navigation?: { enabled: boolean };
   world_partition?: { enabled: boolean };
   terrain?: TerrainProjectSettings;
+  networking?: NetworkProjectSettings;
 }
 
 export function loadProjectSettings(root: string): Promise<ProjectSettings> {

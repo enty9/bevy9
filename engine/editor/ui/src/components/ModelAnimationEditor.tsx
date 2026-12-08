@@ -68,8 +68,8 @@ function GraphEditor({value, source, assets, onApply}: {value: ModelAnimation; s
   </>;
 }
 
-export function ModelAnimationEditor({ value, asset, client, assets, onApply }: {
-  value: ModelAnimation; asset?: AssetRecord; client: BrpClient; assets: AssetRecord[]; onApply: (v: ModelAnimation) => void;
+export function ModelAnimationEditor({ value, valueRevision = 0, asset, client, assets, onApply }: {
+  value: ModelAnimation; valueRevision?: number; asset?: AssetRecord; client: BrpClient; assets: AssetRecord[]; onApply: (v: ModelAnimation) => void;
 }) {
   const [source, setSource] = useState<ModelSource | null>(null);
   const [error, setError] = useState("");
@@ -83,6 +83,6 @@ export function ModelAnimationEditor({ value, asset, client, assets, onApply }: 
   if (!source) return <p className="muted">{error || "Reading glTF…"}</p>;
   return <div className="clip-editor"><ClipInspector source={source}/>
     {asset.import_settings.kind === "gltf" && !asset.import_settings.load_animations && <p role="alert">Enable animation import for playback.</p>}
-    <GraphEditor key={JSON.stringify(value)} value={value} source={source} assets={assets} onApply={onApply}/>
+    <GraphEditor key={`${asset.uuid}:${valueRevision}`} value={value} source={source} assets={assets} onApply={onApply}/>
   </div>;
 }

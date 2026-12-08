@@ -3,6 +3,7 @@ import {
   audioBackendLabel,
   audioBackends,
   audioBuses,
+  DEFAULT_NETWORK_PROJECT_SETTINGS,
   DEFAULT_TERRAIN_PROJECT_SETTINGS,
   DEFAULT_VFX_PROJECT_SETTINGS,
   loadProjectSettings,
@@ -12,6 +13,7 @@ import {
   type AudioBackendKind,
   type ProjectSettings,
 } from "../lib/projectSettings";
+import { parseIntField } from "../lib/networking";
 import type { ProjectSummary } from "../lib/tauriBridge";
 
 interface Props {
@@ -61,6 +63,37 @@ export function ProjectSettingsDialog({ project, mappings, onClose, onSaved }: P
         max_foliage_instances: Math.round(
           Number(text("terrain.max_foliage_instances")) ||
             DEFAULT_TERRAIN_PROJECT_SETTINGS.max_foliage_instances,
+        ),
+      },
+      networking: {
+        enabled: data.has("networking.enabled"),
+        tick_rate: parseIntField(
+          text("networking.tick_rate"),
+          DEFAULT_NETWORK_PROJECT_SETTINGS.tick_rate,
+        ),
+        snapshot_rate: parseIntField(
+          text("networking.snapshot_rate"),
+          DEFAULT_NETWORK_PROJECT_SETTINGS.snapshot_rate,
+        ),
+        max_clients: parseIntField(
+          text("networking.max_clients"),
+          DEFAULT_NETWORK_PROJECT_SETTINGS.max_clients,
+        ),
+        interpolation_delay_ms: parseIntField(
+          text("networking.interpolation_delay_ms"),
+          DEFAULT_NETWORK_PROJECT_SETTINGS.interpolation_delay_ms,
+        ),
+        max_prediction_ticks: parseIntField(
+          text("networking.max_prediction_ticks"),
+          DEFAULT_NETWORK_PROJECT_SETTINGS.max_prediction_ticks,
+        ),
+        default_port: parseIntField(
+          text("networking.default_port"),
+          DEFAULT_NETWORK_PROJECT_SETTINGS.default_port,
+        ),
+        mtu_bytes: parseIntField(
+          text("networking.mtu_bytes"),
+          DEFAULT_NETWORK_PROJECT_SETTINGS.mtu_bytes,
         ),
       },
       vfx: {
@@ -154,6 +187,99 @@ export function ProjectSettingsDialog({ project, mappings, onClose, onSaved }: P
                 initial.terrain?.max_foliage_instances ??
                 DEFAULT_TERRAIN_PROJECT_SETTINGS.max_foliage_instances
               }
+            />
+          </label>
+          <h3>Networking &amp; Replication</h3>
+          <p className="muted">Stage 10.4 client/server replication, RPCs, and prediction (<code>.net.ron</code>) stored under <code>[networking]</code>.</p>
+          <label className="checkbox-row">
+            <input
+              type="checkbox"
+              name="networking.enabled"
+              defaultChecked={initial.networking?.enabled ?? DEFAULT_NETWORK_PROJECT_SETTINGS.enabled}
+            />
+            <span>Enable network replication, RPCs &amp; prediction (<code>engine_net</code>)</span>
+          </label>
+          <label>Simulation tick rate (10–128 Hz)
+            <input
+              className="text-input"
+              type="number"
+              required
+              min={10}
+              max={128}
+              name="networking.tick_rate"
+              defaultValue={initial.networking?.tick_rate ?? DEFAULT_NETWORK_PROJECT_SETTINGS.tick_rate}
+            />
+          </label>
+          <label>Snapshot rate (5–128 Hz, ≤ tick rate)
+            <input
+              className="text-input"
+              type="number"
+              required
+              min={5}
+              max={128}
+              name="networking.snapshot_rate"
+              defaultValue={initial.networking?.snapshot_rate ?? DEFAULT_NETWORK_PROJECT_SETTINGS.snapshot_rate}
+            />
+          </label>
+          <label>Max clients (1–256)
+            <input
+              className="text-input"
+              type="number"
+              required
+              min={1}
+              max={256}
+              name="networking.max_clients"
+              defaultValue={initial.networking?.max_clients ?? DEFAULT_NETWORK_PROJECT_SETTINGS.max_clients}
+            />
+          </label>
+          <label>Interpolation delay (0–1000 ms)
+            <input
+              className="text-input"
+              type="number"
+              required
+              min={0}
+              max={1000}
+              name="networking.interpolation_delay_ms"
+              defaultValue={
+                initial.networking?.interpolation_delay_ms ??
+                DEFAULT_NETWORK_PROJECT_SETTINGS.interpolation_delay_ms
+              }
+            />
+          </label>
+          <label>Max prediction history (4–256 ticks)
+            <input
+              className="text-input"
+              type="number"
+              required
+              min={4}
+              max={256}
+              name="networking.max_prediction_ticks"
+              defaultValue={
+                initial.networking?.max_prediction_ticks ??
+                DEFAULT_NETWORK_PROJECT_SETTINGS.max_prediction_ticks
+              }
+            />
+          </label>
+          <label>Default UDP port (1024–65535)
+            <input
+              className="text-input"
+              type="number"
+              required
+              min={1024}
+              max={65535}
+              name="networking.default_port"
+              defaultValue={initial.networking?.default_port ?? DEFAULT_NETWORK_PROJECT_SETTINGS.default_port}
+            />
+          </label>
+          <label>UDP MTU payload bytes (512–1472)
+            <input
+              className="text-input"
+              type="number"
+              required
+              min={512}
+              max={1472}
+              name="networking.mtu_bytes"
+              defaultValue={initial.networking?.mtu_bytes ?? DEFAULT_NETWORK_PROJECT_SETTINGS.mtu_bytes}
             />
           </label>
           <h3>Default physics layers</h3>

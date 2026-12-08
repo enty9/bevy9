@@ -38,6 +38,7 @@ use engine_scene::{
     SceneCamera3d, SceneCameraActivationPolicy, SceneEntity, SceneError,
 };
 use engine_scripting::{reset_runtime_state, run_update_scripts_system, ScriptExecutionOptions};
+use engine_net::{reset_net_runtime_state, NetOptions};
 use engine_vfx::{reset_vfx_runtime_state, VfxOptions};
 use serde_json::{json, Value};
 
@@ -137,6 +138,8 @@ pub struct PieSessionState {
     stepping: bool,
     /// Set `true` whenever PIE state or active camera mode changed and needs an IPC broadcast.
     pub dirty: bool,
+    pie_cameras_dirty: bool,
+    last_synced_edit_camera_mode: Option<ViewportCameraMode>,
     saved_session: Option<SavedEditorState>,
 }
 
@@ -277,6 +280,9 @@ impl PieController {
                 if let Some(mut vfx) = world.get_resource_mut::<VfxOptions>() {
                     vfx.simulate = true;
                 }
+                if let Some(mut net) = world.get_resource_mut::<NetOptions>() {
+                    net.simulate = true;
+                }
                 if let Some(mut audio) = world.get_resource_mut::<AudioOptions>() {
                     audio.gameplay = true;
                 }
@@ -321,6 +327,9 @@ impl PieController {
                 if let Some(mut vfx) = world.get_resource_mut::<VfxOptions>() {
                     vfx.simulate = false;
                 }
+                if let Some(mut net) = world.get_resource_mut::<NetOptions>() {
+                    net.simulate = false;
+                }
                 {
                     let mut pie = world.resource_mut::<PieSessionState>();
                     pie.state = PieState::Paused;
@@ -361,6 +370,9 @@ impl PieController {
                 if let Some(mut vfx) = world.get_resource_mut::<VfxOptions>() {
                     vfx.simulate = false;
                 }
+                if let Some(mut net) = world.get_resource_mut::<NetOptions>() {
+                    net.simulate = false;
+                }
                 {
                     let mut pie = world.resource_mut::<PieSessionState>();
                     pie.state = PieState::Paused;
@@ -394,6 +406,9 @@ impl PieController {
         }
         if let Some(mut scripts) = world.get_resource_mut::<ScriptExecutionOptions>() {
             scripts.enabled = true;
+        }
+        if let Some(mut net) = world.get_resource_mut::<NetOptions>() {
+            net.simulate = true;
         }
         world.resource_mut::<PieSessionState>().stepping = true;
 
@@ -443,6 +458,9 @@ impl PieController {
         if let Some(mut scripts) = world.get_resource_mut::<ScriptExecutionOptions>() {
             scripts.enabled = false;
         }
+        if let Some(mut net) = world.get_resource_mut::<NetOptions>() {
+            net.simulate = false;
+        }
         {
             let mut pie = world.resource_mut::<PieSessionState>();
             pie.stepping = false;
@@ -491,6 +509,10 @@ impl PieController {
             vfx.simulate = false;
         }
         reset_vfx_runtime_state(world);
+        if let Some(mut net) = world.get_resource_mut::<NetOptions>() {
+            net.simulate = false;
+        }
+        reset_net_runtime_state(world);
         if let Some(mut audio_opts) = world.get_resource_mut::<AudioOptions>() {
             audio_opts.gameplay = false;
         }
@@ -531,6 +553,10 @@ impl PieController {
             vfx.simulate = false;
         }
         reset_vfx_runtime_state(world);
+        if let Some(mut net) = world.get_resource_mut::<NetOptions>() {
+            net.simulate = false;
+        }
+        reset_net_runtime_state(world);
 
         let saved_session = world.resource_mut::<PieSessionState>().saved_session.take();
         let mut restored_selection = Vec::new();
@@ -593,6 +619,8 @@ impl PieController {
             pie.using_scene_camera = false;
             pie.stepping = false;
             pie.dirty = true;
+            pie.pie_cameras_dirty = true;
+            pie.last_synced_edit_camera_mode = None;
         }
 
         sync_pie_cameras_world(world);
@@ -817,6 +845,7 @@ fn enter_pie(world: &mut World, target_state: PieState) -> Result<(), PieError> 
         *physics_3d = PhysicsWorld3D::default();
     }
     reset_runtime_state(world);
+    reset_net_runtime_state(world);
     discard_fixed_overstep(world);
 
     if let Some(mut physics) = world.get_resource_mut::<PhysicsOptions>() {
@@ -824,6 +853,9 @@ fn enter_pie(world: &mut World, target_state: PieState) -> Result<(), PieError> 
     }
     if let Some(mut scripts) = world.get_resource_mut::<ScriptExecutionOptions>() {
         scripts.enabled = target_state.is_playing();
+    }
+    if let Some(mut net) = world.get_resource_mut::<NetOptions>() {
+        net.simulate = target_state.is_playing();
     }
     if let Some(mut vfx) = world.get_resource_mut::<VfxOptions>() {
         vfx.simulate = target_state.is_playing();
@@ -863,6 +895,8 @@ fn enter_pie(world: &mut World, target_state: PieState) -> Result<(), PieError> 
         pie.elapsed_secs = 0.0;
         pie.stepping = false;
         pie.dirty = true;
+        pie.pie_cameras_dirty = true;
+        pie.last_synced_edit_camera_mode = None;
         pie.saved_session = Some(SavedEditorState {
             snapshot,
             editor_camera,
@@ -943,6 +977,15 @@ pub(crate) fn sync_pie_cameras_world(world: &mut World) {
         .map_or(ViewportCameraMode::Mode3D, |cfg| cfg.camera_mode);
 
     if !pie_active {
+        let already_synced = world.get_resource::<PieSessionState>().is_some_and(|pie| {
+            !pie.pie_cameras_dirty
+                && !pie.using_scene_camera
+                && pie.last_synced_edit_camera_mode == Some(editor_cam_mode)
+        });
+        if already_synced {
+            return;
+        }
+
         let mut scene_cams = world.query_filtered::<
             &mut Camera,
             (With<SceneEntity>, Or<(With<SceneCamera3d>, With<SceneCamera2d>)>),
@@ -969,11 +1012,13 @@ pub(crate) fn sync_pie_cameras_world(world: &mut World) {
             }
         }
 
-        if let Some(mut pie) = world.get_resource_mut::<PieSessionState>()
-            && pie.using_scene_camera
-        {
-            pie.using_scene_camera = false;
-            pie.dirty = true;
+        if let Some(mut pie) = world.get_resource_mut::<PieSessionState>() {
+            if pie.using_scene_camera {
+                pie.using_scene_camera = false;
+                pie.dirty = true;
+            }
+            pie.pie_cameras_dirty = false;
+            pie.last_synced_edit_camera_mode = Some(editor_cam_mode);
         }
         return;
     }

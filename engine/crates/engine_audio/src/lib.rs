@@ -527,6 +527,8 @@ pub trait AudioBackend: Send + Sync + 'static {
 pub struct AudioEngine {
     backend: Option<Box<dyn AudioBackend>>,
     configured_backend: AudioBackendKind,
+    device_enabled: bool,
+    device_open_attempted: bool,
     preview: Option<(VoiceId, Option<Entity>)>,
     applied_buses: [Option<BusSettings>; AudioBus::ALL.len()],
     applied_reverb: Option<ReverbEnvironment>,
@@ -549,6 +551,58 @@ impl AudioEngine {
         self.backend.is_some()
     }
 
+    /// Returns `true` if a hardware audio device open was attempted and failed.
+    #[must_use]
+    pub const fn device_open_failed(&self) -> bool {
+        self.device_open_attempted && self.backend.is_none()
+    }
+
+    /// Lazily initializes the configured OS hardware audio backend when `options.device` is `true`
+    /// and no backend is currently active. Returns `true` when an audio backend is available.
+    pub fn ensure_device_open(&mut self, options: AudioOptions) -> bool {
+        if self.backend.is_none() && self.configured_backend != options.backend {
+            self.device_open_attempted = false;
+        }
+        self.configured_backend = options.backend;
+        self.device_enabled = options.device;
+        if self.backend.is_some() {
+            return true;
+        }
+        if !options.device || self.device_open_attempted {
+            return false;
+        }
+        self.device_open_attempted = true;
+        match options.backend {
+            AudioBackendKind::Kira => match KiraAudioBackend::<kira::DefaultBackend>::new() {
+                Ok(backend) => {
+                    self.backend = Some(Box::new(backend));
+                    self.applied_buses = [None; AudioBus::ALL.len()];
+                    self.applied_reverb = None;
+                }
+                Err(err) => tracing::warn!(%err, "failed to open Kira audio output"),
+            },
+            AudioBackendKind::Firewheel => match FirewheelAudioBackend::new() {
+                Ok(backend) => {
+                    self.backend = Some(Box::new(backend));
+                    self.applied_buses = [None; AudioBus::ALL.len()];
+                    self.applied_reverb = None;
+                }
+                Err(err) => tracing::warn!(%err, "failed to open Firewheel audio output"),
+            },
+        }
+        self.backend.is_some()
+    }
+
+    fn try_open_configured_device(&mut self) {
+        if !self.available() && self.device_enabled {
+            self.ensure_device_open(AudioOptions {
+                backend: self.configured_backend,
+                device: self.device_enabled,
+                gameplay: false,
+            });
+        }
+    }
+
     /// Returns the active backend kind, or the configured backend kind when headless/unavailable.
     #[must_use]
     pub fn backend_kind(&self) -> AudioBackendKind {
@@ -567,6 +621,7 @@ impl AudioEngine {
 
     /// Instantiates and plays a DSP audio graph through the active backend.
     pub fn play_graph(&mut self, request: &PlayAudioGraph) -> Result<VoiceId, AudioError> {
+        self.try_open_configured_device();
         self.backend
             .as_mut()
             .ok_or(AudioError::Unavailable)?
@@ -609,6 +664,7 @@ impl AudioEngine {
 
     /// Streams one non-spatial preview via UI. Only one preview can play at a time.
     pub fn preview(&mut self, path: PathBuf) -> Result<(), AudioError> {
+        self.try_open_configured_device();
         self.stop_preview();
         let voice = self.play(&PlaySound {
             path,
@@ -631,6 +687,7 @@ impl AudioEngine {
         path: PathBuf,
         position: Vec3,
     ) -> Result<(), AudioError> {
+        self.try_open_configured_device();
         self.stop_preview();
         let voice = self.play(&emitter.sound(path, position))?;
         self.preview = Some((voice, Some(entity)));
@@ -742,17 +799,11 @@ pub fn register_components(app: &mut App) {
 
 fn open_device(options: Res<AudioOptions>, mut audio: ResMut<AudioEngine>) {
     audio.configured_backend = options.backend;
-    if options.device && !audio.available() {
-        match options.backend {
-            AudioBackendKind::Kira => match KiraAudioBackend::<kira::DefaultBackend>::new() {
-                Ok(backend) => *audio = AudioEngine::with_backend(backend),
-                Err(err) => tracing::warn!(%err, "failed to open Kira audio output"),
-            },
-            AudioBackendKind::Firewheel => match FirewheelAudioBackend::new() {
-                Ok(backend) => *audio = AudioEngine::with_backend(backend),
-                Err(err) => tracing::warn!(%err, "failed to open Firewheel audio output"),
-            },
-        }
+    audio.device_enabled = options.device;
+    // In Editor Edit mode (`device && !gameplay`), defer opening the OS audio device until
+    // PIE Play (`options.gameplay == true`) or an audio preview is explicitly invoked.
+    if options.device && options.gameplay && !audio.available() {
+        audio.ensure_device_open(*options);
     }
 }
 
@@ -813,8 +864,12 @@ fn update_mixer(
     mut audio: ResMut<AudioEngine>,
 ) {
     let audio = audio.as_mut();
+    audio.configured_backend = options.backend;
+    audio.device_enabled = options.device;
+    if options.device && options.gameplay && !audio.available() {
+        audio.ensure_device_open(*options);
+    }
     if audio.backend.is_none() {
-        audio.configured_backend = options.backend;
         return;
     }
     if mixer.is_changed() || reverb.is_changed() || audio.applied_buses[0].is_none() {
@@ -894,6 +949,9 @@ fn sync_emitters(
     listeners: Query<(Entity, &AudioListener, &GlobalTransform)>,
 ) {
     let audio = audio.as_mut();
+    if options.device && options.gameplay && !audio.available() {
+        audio.ensure_device_open(*options);
+    }
     let Some(backend) = &mut audio.backend else {
         return;
     };

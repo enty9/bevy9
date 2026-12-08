@@ -27,9 +27,15 @@ use serde::Serialize;
 use tracing::{
     field::{Field, Visit},
     span::{Attributes, Id},
+    subscriber::Interest,
     Event, Metadata,
 };
-use tracing_subscriber::{filter::filter_fn, layer::Context, registry::LookupSpan, Layer};
+use tracing_subscriber::{
+    filter::filter_fn,
+    layer::{Context, Filter},
+    registry::LookupSpan,
+    Layer,
+};
 
 const LEASE: Duration = Duration::from_secs(2);
 const MAX_SYSTEMS: usize = 2048;
@@ -149,10 +155,13 @@ impl ProfilerCapture {
             state.systems.clear();
         }
         state.until = Some(now + LEASE);
-        self.0.active.store(true, Relaxed);
+        let was_active = self.0.active.swap(true, Relaxed);
         let frame = state.latest.clone();
         let measured = core::mem::take(&mut state.systems);
         drop(state);
+        if !was_active {
+            tracing::callsite::rebuild_interest_cache();
+        }
         let mut measured: Vec<_> = measured.into_iter().collect();
         measured.sort_unstable_by(|a, b| b.1.total.cmp(&a.1.total).then_with(|| a.0.cmp(&b.0)));
         ProfileSample {
@@ -184,8 +193,13 @@ fn begin_main(capture: Res<ProfilerCapture>, clock: Res<FrameStart>) {
             *clock.0.lock().unwrap() = Some(now);
             return;
         }
-        capture.0.active.store(false, Relaxed);
+        let was_active = capture.0.active.swap(false, Relaxed);
         *state = State::default();
+        drop(state);
+        STARTS.with_borrow_mut(Vec::clear);
+        if was_active {
+            tracing::callsite::rebuild_interest_cache();
+        }
     }
 }
 
@@ -262,8 +276,8 @@ pub fn log_plugin() -> LogPlugin {
                 .clone();
             capture.0.traced.store(true, Relaxed);
             Some(Box::new(
-                ProfileLayer(capture)
-                    .with_filter(filter_fn(|meta| is_system(meta) || is_draw_trace(meta))),
+                DrawTraceGate(capture.clone())
+                    .and_then(ProfileLayer(capture.clone()).with_filter(ProfileFilter(capture))),
             ) as BoxedLayer)
         },
         fmt_layer: |_| {
@@ -282,7 +296,45 @@ fn is_system(meta: &Metadata<'_>) -> bool {
 }
 
 fn is_draw_trace(meta: &Metadata<'_>) -> bool {
-    meta.is_event() && meta.target() == DRAW_TARGET && *meta.level() == tracing::Level::TRACE
+    !meta.is_span() && meta.target() == DRAW_TARGET && *meta.level() == tracing::Level::TRACE
+}
+
+struct DrawTraceGate(ProfilerCapture);
+
+impl<S: tracing::Subscriber> Layer<S> for DrawTraceGate {
+    fn register_callsite(&self, meta: &'static Metadata<'static>) -> Interest {
+        if is_draw_trace(meta) && !self.0 .0.active.load(Relaxed) {
+            Interest::never()
+        } else {
+            Interest::always()
+        }
+    }
+
+    fn enabled(&self, meta: &Metadata<'_>, _: Context<'_, S>) -> bool {
+        !is_draw_trace(meta) || self.0 .0.active.load(Relaxed)
+    }
+}
+
+struct ProfileFilter(ProfilerCapture);
+
+impl<S> Filter<S> for ProfileFilter {
+    fn enabled(&self, meta: &Metadata<'_>, _: &Context<'_, S>) -> bool {
+        is_system(meta) || (is_draw_trace(meta) && self.0 .0.active.load(Relaxed))
+    }
+
+    fn callsite_enabled(&self, meta: &'static Metadata<'static>) -> Interest {
+        if is_system(meta) {
+            Interest::always()
+        } else if is_draw_trace(meta) {
+            if self.0 .0.active.load(Relaxed) {
+                Interest::always()
+            } else {
+                Interest::never()
+            }
+        } else {
+            Interest::never()
+        }
+    }
 }
 
 struct ProfileLayer(ProfilerCapture);
@@ -311,6 +363,9 @@ impl<S: tracing::Subscriber + for<'a> LookupSpan<'a>> Layer<S> for ProfileLayer 
     }
 
     fn on_exit(&self, id: &Id, ctx: Context<'_, S>) {
+        if !self.0 .0.active.load(Relaxed) {
+            return;
+        }
         let start = STARTS.with_borrow_mut(|stack| {
             if stack.last().is_some_and(|(active, _)| active == id) {
                 stack.pop()
@@ -396,10 +451,15 @@ mod tests {
     #[test]
     fn profile_samples_real_system_spans_and_expires() {
         let capture = ProfilerCapture::default();
-        let subscriber = tracing_subscriber::registry().with(
-            ProfileLayer(capture.clone())
-                .with_filter(filter_fn(|meta| is_system(meta) || is_draw_trace(meta))),
-        );
+        let env_filter = tracing_subscriber::EnvFilter::builder()
+            .parse_lossy(format!("info,{DRAW_TARGET}=trace"));
+        let subscriber = tracing_subscriber::registry()
+            .with(
+                DrawTraceGate(capture.clone()).and_then(
+                    ProfileLayer(capture.clone()).with_filter(ProfileFilter(capture.clone())),
+                ),
+            )
+            .with(env_filter);
         tracing::subscriber::with_default(subscriber, || {
             let mut app = App::new();
             app.insert_resource(capture.clone())
@@ -413,7 +473,23 @@ mod tests {
                     s.set_executor(SingleThreadedExecutor::new());
                 })
                 .add_systems(Update, work);
+
+            // Inactive profiler gates draw trace callsites to zero overhead while keeping normal logs enabled.
+            assert!(
+                tracing::enabled!(target: "engine_render::test", tracing::Level::INFO),
+                "normal INFO logs must remain enabled while profiler is inactive"
+            );
+            assert!(
+                !tracing::enabled!(target: DRAW_TARGET, tracing::Level::TRACE),
+                "draw trace callsite must be disabled while profiler is inactive"
+            );
+
             assert_eq!(capture.sample().frame.sequence, 0);
+            assert!(
+                tracing::enabled!(target: DRAW_TARGET, tracing::Level::TRACE),
+                "draw trace callsite must enable immediately after ProfilerCapture::sample()"
+            );
+
             app.update();
             let first = capture.sample();
             assert_eq!(first.frame.sequence, 1);
@@ -435,6 +511,10 @@ mod tests {
             capture.0.state.lock().unwrap().until = Some(Instant::now());
             app.update();
             assert!(!capture.0.active.load(Relaxed));
+            assert!(
+                !tracing::enabled!(target: DRAW_TARGET, tracing::Level::TRACE),
+                "draw trace callsite must return to disabled once lease expires"
+            );
         });
     }
 }

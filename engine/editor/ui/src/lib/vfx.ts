@@ -3,8 +3,10 @@
  * for Stage 10.1 `.vfx.ron` GPU particle effects.
  */
 
+import { isVfxPath, normalizeVfxPath, VFX_FILE_SUFFIX } from "./vfxMeta.ts";
+
 export const VFX_EFFECT_VERSION = 1;
-export const VFX_FILE_SUFFIX = ".vfx.ron";
+export { isVfxPath, normalizeVfxPath, VFX_FILE_SUFFIX };
 export const MIN_VFX_CAPACITY = 64;
 export const MAX_VFX_CAPACITY = 1_048_576;
 
@@ -157,39 +159,6 @@ export const VFX_MODULE_CATALOG: VfxModuleCatalogItem[] = [
     summary: "Bounce, slide, or kill particles against planes and scene colliders",
   },
 ];
-
-export function isVfxPath(path: string): boolean {
-  return path.trim().toLowerCase().endsWith(VFX_FILE_SUFFIX);
-}
-
-export function normalizeVfxPath(raw: string): string | null {
-  const cleaned = raw.trim().replace(/\\/g, "/");
-  if (
-    !cleaned ||
-    cleaned.startsWith("/") ||
-    cleaned.includes(":") ||
-    cleaned.includes("#")
-  ) {
-    return null;
-  }
-  const parts = cleaned.split("/").filter((seg) => seg.length > 0 && seg !== ".");
-  if (parts.length === 0) {
-    return null;
-  }
-  for (const part of parts) {
-    if (part === ".." || part.startsWith(".")) {
-      return null;
-    }
-  }
-  const joined = parts.join("/");
-  if (
-    !joined.toLowerCase().endsWith(VFX_FILE_SUFFIX) ||
-    joined.length <= VFX_FILE_SUFFIX.length
-  ) {
-    return null;
-  }
-  return joined;
-}
 
 export function createDefaultModule(kind: VfxModuleKind): VfxModuleSpec {
   switch (kind) {

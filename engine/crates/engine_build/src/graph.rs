@@ -275,6 +275,8 @@ impl Catalog {
                     | "albedo_texture"
                     | "level"
                     | "partition"
+                    | "net_config"
+                    | "player_prefab"
             ) {
                 bail!("{field}: missing asset UUID {id}");
             }

@@ -471,7 +471,15 @@ export function ModelWorkspace({
           })}
         </nav>
       )}
-      {!activeTab && !activeScriptTab && !activeAudioGraphTab && !activeVfxTab && children}
+      <div
+        className={
+          !activeTab && !activeScriptTab && !activeAudioGraphTab && !activeVfxTab
+            ? "model-viewport-slot"
+            : "model-viewport-slot is-hidden"
+        }
+      >
+        {children}
+      </div>
       {scriptContent}
       {audioGraphContent}
       {vfxContent}

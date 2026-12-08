@@ -11,9 +11,10 @@ use rhai::{CallFnOptions, Dynamic, Engine, Map, Scope, AST};
 
 use crate::{
     api::{
-        contact_info_to_dynamic, register_script_api, ScriptAnimationHandle, ScriptAudioHandle,
-        ScriptCallContext, ScriptEntityHandle, ScriptEventsHandle, ScriptInputHandle,
-        ScriptPhysicsHandle, ScriptTransformHandle, ScriptWorldHandle,
+        contact_info_to_dynamic, net_value_to_dynamic, register_script_api, ScriptAnimationHandle,
+        ScriptAudioHandle, ScriptCallContext, ScriptEntityHandle, ScriptEventsHandle,
+        ScriptInputHandle, ScriptNetHandle, ScriptPhysicsHandle, ScriptTransformHandle,
+        ScriptWorldHandle,
     },
     backend::{
         ScriptBackend, ScriptCompiledInfo, ScriptError, ScriptHook, ScriptHookArgs, ScriptHookSet,
@@ -136,6 +137,7 @@ impl RhaiBackend {
         scope.push("animation", ScriptAnimationHandle(inner.clone()));
         scope.push("world", ScriptWorldHandle(inner.clone()));
         scope.push("events", ScriptEventsHandle(inner.clone()));
+        scope.push("net", ScriptNetHandle(inner.clone()));
         scope.push("props", Dynamic::from_map(properties_to_rhai_map(properties)));
         scope
     }
@@ -151,6 +153,7 @@ fn find_hook_lines(source_code: &str) -> HashMap<ScriptHook, u32> {
         ScriptHook::OnTriggerEnter,
         ScriptHook::OnTriggerExit,
         ScriptHook::OnAnimationEvent,
+        ScriptHook::OnRpc,
     ];
     for (idx, line_text) in source_code.lines().enumerate() {
         let trimmed = line_text.trim_start();
@@ -205,6 +208,7 @@ fn inspect_hooks(ast: &AST) -> (ScriptHookSet, bool, bool) {
             ("on_trigger_enter", 1) => hooks.on_trigger_enter = true,
             ("on_trigger_exit", 1) => hooks.on_trigger_exit = true,
             ("on_animation_event", 1) => hooks.on_animation_event = true,
+            ("on_rpc", 3) => hooks.on_rpc = true,
             _ => {}
         }
     }
@@ -438,6 +442,23 @@ impl ScriptBackend for RhaiBackend {
             (ScriptHook::OnAnimationEvent, ScriptHookArgs::AnimationMarker(name)) => self.engine.call_fn_with_options(
                 options, &mut instance.scope, &ast, hook.fn_name(), (name,),
             ),
+            (
+                ScriptHook::OnRpc,
+                ScriptHookArgs::Rpc {
+                    name,
+                    sender,
+                    payload,
+                },
+            ) => {
+                let args_arr: rhai::Array = payload.iter().map(net_value_to_dynamic).collect();
+                self.engine.call_fn_with_options(
+                    options,
+                    &mut instance.scope,
+                    &ast,
+                    hook.fn_name(),
+                    (name, sender, args_arr),
+                )
+            }
             (ScriptHook::OnUpdate, ScriptHookArgs::Delta(dt)) => {
                 if on_update_takes_dt {
                     self.engine.call_fn_with_options(

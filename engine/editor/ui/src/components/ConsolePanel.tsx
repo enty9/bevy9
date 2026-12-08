@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDownToLine, Search, Trash2 } from "lucide-react";
 import type { EngineLogMessage } from "../lib/tauriBridge";
 
@@ -27,7 +27,7 @@ function formatTime(timestampMs: number): string {
   return `${hh}:${mm}:${ss}`;
 }
 
-export function ConsolePanel({ logs, onClear, onCollapse }: ConsolePanelProps) {
+export const ConsolePanel = memo(function ConsolePanel({ logs, onClear, onCollapse }: ConsolePanelProps) {
   const [enabledLevels, setEnabledLevels] = useState<Record<LogFilterLevel, boolean>>({
     error: true,
     warn: true,
@@ -164,4 +164,4 @@ export function ConsolePanel({ logs, onClear, onCollapse }: ConsolePanelProps) {
       </div>
     </div>
   );
-}
+});

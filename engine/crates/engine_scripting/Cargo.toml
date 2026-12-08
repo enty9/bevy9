@@ -22,6 +22,7 @@ engine_assets.workspace = true
 engine_audio.workspace = true
 engine_core.workspace = true
 engine_input.workspace = true
+engine_net.workspace = true
 engine_physics.workspace = true
 engine_protocol.workspace = true
 engine_scene.workspace = true

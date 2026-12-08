@@ -1,0 +1,14 @@
+(
+    schema_version: 1,
+    uuid: ("ed400000-0000-4000-8000-000000000001"),
+    kind: net_config,
+    source_hash: "37ad59d42f7fba60a391aa44f9bcaa010f783ce45d799639c99b00ef02724f22",
+    tags: [
+        "networking",
+        "stage10_4",
+    ],
+    dependencies: [],
+    import_settings: (
+        kind: "generic",
+    ),
+)

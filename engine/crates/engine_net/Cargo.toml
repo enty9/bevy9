@@ -1,0 +1,46 @@
+[package]
+name = "engine_net"
+description = "Stage 10.4 client/server network replication, delta snapshots, RPCs, and client-side prediction"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+bevy_app.workspace = true
+bevy_asset.workspace = true
+bevy_camera.workspace = true
+bevy_color.workspace = true
+bevy_ecs.workspace = true
+bevy_gizmos.workspace = true
+bevy_input.workspace = true
+bevy_math.workspace = true
+bevy_reflect.workspace = true
+bevy_time.workspace = true
+bevy_transform.workspace = true
+blake3.workspace = true
+crossbeam-channel.workspace = true
+engine_assets.workspace = true
+engine_core.workspace = true
+engine_input.workspace = true
+engine_project_settings.workspace = true
+engine_protocol.workspace = true
+engine_scene.workspace = true
+engine_world.workspace = true
+ron.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+bevy_log.workspace = true
+tempfile = "3"
+
+[[bench]]
+name = "net_perf"
+harness = false

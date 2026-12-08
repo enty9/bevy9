@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Mountain, Paintbrush, Plus, Redo2, Save, Trash2, Undo2 } from "lucide-react";
 import type { BrpClient } from "../protocol/brpClient";
 import type { AssetRecord } from "../protocol/types";
@@ -8,6 +8,7 @@ import {
   createDefaultTerrainLayer,
   DEFAULT_TERRAIN_BRUSH,
   hexToRgba,
+  isSameTerrainToolState,
   rgbaToHex,
   TERRAIN_BRUSH_MODES,
   type BrushFalloff,
@@ -50,6 +51,18 @@ export function TerrainEditor({
   const [hillsAmp, setHillsAmp] = useState(4.5);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const lastToolStateRef = useRef<TerrainToolStatePayload | null>(null);
+
+  const emitToolState = useCallback(
+    (next: TerrainToolStatePayload) => {
+      if (isSameTerrainToolState(lastToolStateRef.current, next)) {
+        return;
+      }
+      lastToolStateRef.current = next;
+      onToolStateChange?.(next);
+    },
+    [onToolStateChange],
+  );
 
   const imageAssets = assets.filter((a) => a.kind === "image");
 
@@ -66,12 +79,12 @@ export function TerrainEditor({
       setBrush(clampTerrainBrush(tool.terrain_brush, inspected.layers.length));
       setAutoResnap(tool.auto_resnap_foliage);
       setBrushArmed(tool.active && tool.target === "terrain" && tool.target_entity === entityGuid);
-      onToolStateChange?.(tool);
+      emitToolState(tool);
       setError(null);
     } catch (err) {
       setError(String(err));
     }
-  }, [client, entityGuid, onToolStateChange]);
+  }, [client, entityGuid, emitToolState]);
 
   useEffect(() => {
     void revision;
@@ -80,23 +93,49 @@ export function TerrainEditor({
 
   useEffect(() => {
     if (!brushArmed) return;
+    let live = true;
+    let inFlight = false;
     const id = window.setInterval(() => {
-      void client
-        .terrainInspect(entityGuid)
-        .then((inspected) => setInfo(inspected))
-        .catch(() => {});
-      void client
-        .terrainToolState()
-        .then((tool) => {
-          const activeHere =
-            tool.active && tool.target === "terrain" && tool.target_entity === entityGuid;
-          setBrushArmed(activeHere);
-          onToolStateChange?.(tool);
+      if (!live || inFlight) return;
+      inFlight = true;
+      void Promise.all([
+        client.terrainInspect(entityGuid).catch(() => null),
+        client.terrainToolState().catch(() => null),
+      ])
+        .then(([inspected, tool]) => {
+          if (!live) return;
+          if (inspected) {
+            setInfo((prev) =>
+              prev &&
+              prev.loaded === inspected.loaded &&
+              prev.unsaved_edits === inspected.unsaved_edits &&
+              prev.can_undo === inspected.can_undo &&
+              prev.can_redo === inspected.can_redo &&
+              prev.height_min === inspected.height_min &&
+              prev.height_max === inspected.height_max &&
+              prev.chunk_count === inspected.chunk_count &&
+              prev.rows === inspected.rows &&
+              prev.columns === inspected.columns
+                ? prev
+                : inspected,
+            );
+          }
+          if (tool) {
+            const activeHere =
+              tool.active && tool.target === "terrain" && tool.target_entity === entityGuid;
+            setBrushArmed(activeHere);
+            emitToolState(tool);
+          }
         })
-        .catch(() => {});
+        .finally(() => {
+          inFlight = false;
+        });
     }, 600);
-    return () => window.clearInterval(id);
-  }, [brushArmed, client, entityGuid, onToolStateChange]);
+    return () => {
+      live = false;
+      window.clearInterval(id);
+    };
+  }, [brushArmed, client, entityGuid, emitToolState]);
 
   const pushTool = useCallback(
     async (armed: boolean, nextBrush: TerrainBrushParams, nextResnap: boolean) => {
@@ -111,13 +150,13 @@ export function TerrainEditor({
           auto_resnap_foliage: nextResnap,
         });
         setBrushArmed(state.active && state.target === "terrain" && state.target_entity === entityGuid);
-        onToolStateChange?.(state);
+        emitToolState(state);
         setError(null);
       } catch (err) {
         setError(String(err));
       }
     },
-    [client, entityGuid, info?.layers.length, onToolStateChange],
+    [client, entityGuid, info?.layers.length, emitToolState],
   );
 
   const runAction = async (fn: () => Promise<void>) => {

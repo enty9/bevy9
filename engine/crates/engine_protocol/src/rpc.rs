@@ -1,5 +1,7 @@
 //! Custom Bevy Remote Protocol (BRP) method names and request/response payloads.
 
+use std::collections::BTreeMap;
+
 use engine_core::{AssetUuid, EntityGuid, WorldMode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -10,6 +12,12 @@ use crate::{
     pie::PieStatePayload,
     viewport::ViewportMode,
 };
+
+/// BRP method name for lightweight zero-scan host readiness/health checks.
+pub const METHOD_HEALTH: &str = "engine.health";
+
+/// BRP method name for fetching the cached reflected type registry JSON schema.
+pub const METHOD_REGISTRY_SCHEMA: &str = "engine.registry.schema";
 
 /// BRP method name for creating a new empty scene.
 pub const METHOD_SCENE_NEW: &str = "engine.scene.new";
@@ -88,6 +96,9 @@ pub const METHOD_ASSET_UPDATE_SETTINGS: &str = "engine.asset.update_settings";
 
 /// BRP method name for requesting or retrieving a cached PNG thumbnail data URL for an asset.
 pub const METHOD_ASSET_THUMBNAIL: &str = "engine.asset.thumbnail";
+
+/// BRP method name for requesting or retrieving cached PNG thumbnail data URLs for up to 64 assets in a single call.
+pub const METHOD_ASSET_THUMBNAILS: &str = "engine.asset.thumbnails";
 
 /// BRP method name for spawning an asset directly into the viewport at canvas coordinates `(x, y)`.
 pub const METHOD_ASSET_SPAWN_IN_VIEWPORT: &str = "engine.asset.spawn_in_viewport";
@@ -527,6 +538,20 @@ pub struct AssetThumbnailResult {
     /// Base64 `data:image/png;base64,...` URI when [`Self::ready`] is `true`.
     #[serde(default)]
     pub data_url: Option<String>,
+}
+
+/// Parameters for [`METHOD_ASSET_THUMBNAILS`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssetThumbnailsParams {
+    /// Persistent [`AssetUuid`]s of requested asset thumbnails (capped at 64 per request).
+    pub uuids: Vec<AssetUuid>,
+}
+
+/// Response returned by [`METHOD_ASSET_THUMBNAILS`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssetThumbnailsResult {
+    /// Map from requested asset [`AssetUuid`] to its thumbnail readiness/data URL result.
+    pub thumbnails: BTreeMap<AssetUuid, AssetThumbnailResult>,
 }
 
 /// Parameters for [`METHOD_ASSET_SPAWN_IN_VIEWPORT`].

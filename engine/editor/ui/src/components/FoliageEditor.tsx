@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Paintbrush, Plus, Redo2, RefreshCw, Save, Sparkles, Trash2, Trees, Undo2 } from "lucide-react";
 import type { BrpClient } from "../protocol/brpClient";
 import type { AssetRecord } from "../protocol/types";
@@ -7,6 +7,7 @@ import {
   DEFAULT_FOLIAGE_BRUSH,
   foliageMeshKindTag,
   hexToRgba,
+  isSameTerrainToolState,
   rgbaToHex,
   validateFoliageSpeciesDraft,
   type FoliageBrushMode,
@@ -50,6 +51,18 @@ export function FoliageEditor({
   const [replaceExisting, setReplaceExisting] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const lastToolStateRef = useRef<TerrainToolStatePayload | null>(null);
+
+  const emitToolState = useCallback(
+    (next: TerrainToolStatePayload) => {
+      if (isSameTerrainToolState(lastToolStateRef.current, next)) {
+        return;
+      }
+      lastToolStateRef.current = next;
+      onToolStateChange?.(next);
+    },
+    [onToolStateChange],
+  );
 
   const gltfAssets = assets.filter((a) => a.kind === "gltf_model");
 
@@ -69,12 +82,12 @@ export function FoliageEditor({
         species_index: Math.min(maxIdx, Math.max(0, tool.foliage_brush.species_index)),
       });
       setBrushArmed(tool.active && tool.target === "foliage" && tool.target_entity === entityGuid);
-      onToolStateChange?.(tool);
+      emitToolState(tool);
       setError(null);
     } catch (err) {
       setError(String(err));
     }
-  }, [client, entityGuid, onToolStateChange]);
+  }, [client, entityGuid, emitToolState]);
 
   useEffect(() => {
     void revision;
@@ -83,23 +96,50 @@ export function FoliageEditor({
 
   useEffect(() => {
     if (!brushArmed) return;
+    let live = true;
+    let inFlight = false;
     const id = window.setInterval(() => {
-      void client
-        .foliageInspect(entityGuid)
-        .then((inspected) => setInfo(inspected))
-        .catch(() => {});
-      void client
-        .terrainToolState()
-        .then((tool) => {
-          const activeHere =
-            tool.active && tool.target === "foliage" && tool.target_entity === entityGuid;
-          setBrushArmed(activeHere);
-          onToolStateChange?.(tool);
+      if (!live || inFlight) return;
+      inFlight = true;
+      void Promise.all([
+        client.foliageInspect(entityGuid).catch(() => null),
+        client.terrainToolState().catch(() => null),
+      ])
+        .then(([inspected, tool]) => {
+          if (!live) return;
+          if (inspected) {
+            setInfo((prev) =>
+              prev &&
+              prev.loaded === inspected.loaded &&
+              prev.unsaved_edits === inspected.unsaved_edits &&
+              prev.can_undo === inspected.can_undo &&
+              prev.can_redo === inspected.can_redo &&
+              prev.total_instances === inspected.total_instances &&
+              prev.hydrated_instances === inspected.hydrated_instances &&
+              prev.cluster_count === inspected.cluster_count &&
+              prev.species.length === inspected.species.length &&
+              prev.species_counts.length === inspected.species_counts.length &&
+              prev.species_counts.every((count, idx) => count === inspected.species_counts[idx])
+                ? prev
+                : inspected,
+            );
+          }
+          if (tool) {
+            const activeHere =
+              tool.active && tool.target === "foliage" && tool.target_entity === entityGuid;
+            setBrushArmed(activeHere);
+            emitToolState(tool);
+          }
         })
-        .catch(() => {});
+        .finally(() => {
+          inFlight = false;
+        });
     }, 600);
-    return () => window.clearInterval(id);
-  }, [brushArmed, client, entityGuid, onToolStateChange]);
+    return () => {
+      live = false;
+      window.clearInterval(id);
+    };
+  }, [brushArmed, client, entityGuid, emitToolState]);
 
   const pushTool = useCallback(
     async (armed: boolean, nextBrush: FoliageBrushParams) => {
@@ -111,13 +151,13 @@ export function FoliageEditor({
           foliage_brush: nextBrush,
         });
         setBrushArmed(state.active && state.target === "foliage" && state.target_entity === entityGuid);
-        onToolStateChange?.(state);
+        emitToolState(state);
         setError(null);
       } catch (err) {
         setError(String(err));
       }
     },
-    [client, entityGuid, onToolStateChange],
+    [client, entityGuid, emitToolState],
   );
 
   const runAction = async (fn: () => Promise<void>) => {

@@ -88,6 +88,8 @@ pub enum ScriptHook {
     OnTriggerExit,
     /// Invoked at a named model animation marker (`on_animation_event(name)`).
     OnAnimationEvent,
+    /// Invoked when a replicated network RPC arrives (`on_rpc(name, sender, payload)`).
+    OnRpc,
 }
 
 impl ScriptHook {
@@ -102,6 +104,7 @@ impl ScriptHook {
             Self::OnTriggerEnter => "on_trigger_enter",
             Self::OnTriggerExit => "on_trigger_exit",
             Self::OnAnimationEvent => "on_animation_event",
+            Self::OnRpc => "on_rpc",
         }
     }
 
@@ -110,7 +113,12 @@ impl ScriptHook {
     pub const fn is_fixed_step(self) -> bool {
         matches!(
             self,
-            Self::OnFixedUpdate | Self::OnCollision | Self::OnTriggerEnter | Self::OnTriggerExit | Self::OnAnimationEvent
+            Self::OnFixedUpdate
+                | Self::OnCollision
+                | Self::OnTriggerEnter
+                | Self::OnTriggerExit
+                | Self::OnAnimationEvent
+                | Self::OnRpc
         )
     }
 }
@@ -132,6 +140,8 @@ pub struct ScriptHookSet {
     pub on_trigger_exit: bool,
     /// Script defines `on_animation_event(name)`.
     pub on_animation_event: bool,
+    /// Script defines `on_rpc(name, sender, payload)`.
+    pub on_rpc: bool,
 }
 
 impl ScriptHookSet {
@@ -146,6 +156,7 @@ impl ScriptHookSet {
             ScriptHook::OnTriggerEnter => self.on_trigger_enter,
             ScriptHook::OnTriggerExit => self.on_trigger_exit,
             ScriptHook::OnAnimationEvent => self.on_animation_event,
+            ScriptHook::OnRpc => self.on_rpc,
         }
     }
 }
@@ -176,6 +187,15 @@ pub enum ScriptHookArgs {
     Contact(ScriptContactInfo),
     /// Authored animation timeline marker name.
     AnimationMarker(String),
+    /// Incoming network RPC payload (`on_rpc(name, sender, payload)`).
+    Rpc {
+        /// Registered RPC method name.
+        name: String,
+        /// Sender client ID (`-1` when originated by the authoritative server).
+        sender: i64,
+        /// Ordered typed arguments.
+        payload: Vec<engine_net::NetValue>,
+    },
 }
 
 /// Metadata for a compiled script cached inside a [`ScriptBackend`].

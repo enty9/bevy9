@@ -1,7 +1,9 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { open, save } from "@tauri-apps/plugin-dialog";
+
+async function loadDialogPlugin() {
+  return import("@tauri-apps/plugin-dialog");
+}
 
 export interface SceneFileEntry {
   name: string;
@@ -146,7 +148,15 @@ export async function clearEngineLogs(): Promise<void> {
   await invoke<void>("clear_engine_logs");
 }
 
-export async function startEngineHost(projectPath: string): Promise<EngineHostStatus> {
+export interface StartEngineHostOptions {
+  viewportWidth?: number;
+  viewportHeight?: number;
+}
+
+export async function startEngineHost(
+  projectPath: string,
+  options?: StartEngineHostOptions,
+): Promise<EngineHostStatus> {
   if (!isTauri()) {
     return {
       ...DEFAULT_ENGINE_STATUS,
@@ -158,7 +168,26 @@ export async function startEngineHost(projectPath: string): Promise<EngineHostSt
       ipc_port: 15704,
     };
   }
-  return invoke<EngineHostStatus>("start_engine_host", { projectPath });
+  const payload: {
+    projectPath: string;
+    viewportWidth?: number;
+    viewportHeight?: number;
+  } = { projectPath };
+  if (
+    typeof options?.viewportWidth === "number" &&
+    Number.isFinite(options.viewportWidth) &&
+    options.viewportWidth > 0
+  ) {
+    payload.viewportWidth = Math.round(options.viewportWidth);
+  }
+  if (
+    typeof options?.viewportHeight === "number" &&
+    Number.isFinite(options.viewportHeight) &&
+    options.viewportHeight > 0
+  ) {
+    payload.viewportHeight = Math.round(options.viewportHeight);
+  }
+  return invoke<EngineHostStatus>("start_engine_host", payload);
 }
 
 export async function stopEngineHost(): Promise<EngineHostStatus> {
@@ -186,14 +215,35 @@ export async function subscribeEngineStatus(
   });
 }
 
-export async function subscribeEngineLogs(
-  handler: (entry: EngineLogMessage) => void,
+export async function subscribeEngineLogBatch(
+  handler: (entries: EngineLogMessage[]) => void,
 ): Promise<UnlistenFn> {
   if (!isTauri()) {
     return () => {};
   }
-  return listen<EngineLogMessage>("engine-log", (event) => {
-    handler(event.payload);
+  const [unlistenBatch, unlistenSingle] = await Promise.all([
+    listen<EngineLogMessage[]>("engine-logs-batch", (event) => {
+      if (Array.isArray(event.payload) && event.payload.length > 0) {
+        handler(event.payload);
+      }
+    }),
+    listen<EngineLogMessage>("engine-log", (event) => {
+      handler([event.payload]);
+    }),
+  ]);
+  return () => {
+    unlistenBatch();
+    unlistenSingle();
+  };
+}
+
+export async function subscribeEngineLogs(
+  handler: (entry: EngineLogMessage) => void,
+): Promise<UnlistenFn> {
+  return subscribeEngineLogBatch((entries) => {
+    for (const entry of entries) {
+      handler(entry);
+    }
   });
 }
 
@@ -201,6 +251,7 @@ export async function pickProjectFolder(title = "Select Bevy9 Project Directory"
   if (!isTauri()) {
     return null;
   }
+  const { open } = await loadDialogPlugin();
   const selected = await withNativeDialog(() =>
     open({
       directory: true,
@@ -215,6 +266,7 @@ export async function pickOpenSceneFile(defaultPath?: string): Promise<string | 
   if (!isTauri()) {
     return null;
   }
+  const { open } = await loadDialogPlugin();
   const selected = await withNativeDialog(() =>
     open({
       multiple: false,
@@ -230,6 +282,7 @@ export async function pickSaveSceneFile(defaultPath?: string): Promise<string | 
   if (!isTauri()) {
     return null;
   }
+  const { save } = await loadDialogPlugin();
   const selected = await withNativeDialog(() =>
     save({
       defaultPath,
@@ -244,6 +297,7 @@ export async function pickSavePrefabFile(defaultPath?: string): Promise<string |
   if (!isTauri()) {
     return null;
   }
+  const { save } = await loadDialogPlugin();
   const selected = await withNativeDialog(() =>
     save({
       defaultPath,
@@ -258,6 +312,7 @@ export async function pickOpenPrefabFile(defaultPath?: string): Promise<string |
   if (!isTauri()) {
     return null;
   }
+  const { open } = await loadDialogPlugin();
   const selected = await withNativeDialog(() =>
     open({
       multiple: false,
@@ -273,6 +328,7 @@ export async function pickImportAssetFiles(): Promise<string[]> {
   if (!isTauri()) {
     return [];
   }
+  const { open } = await loadDialogPlugin();
   const selected = await withNativeDialog(() =>
     open({
       multiple: true,
@@ -297,6 +353,7 @@ export async function subscribeOsFileDrop(
   if (!isTauri()) {
     return () => {};
   }
+  const { getCurrentWebview } = await import("@tauri-apps/api/webview");
   return getCurrentWebview().onDragDropEvent((event) => {
     if (event.payload.type === "drop" && event.payload.paths.length > 0) {
       handler(event.payload.paths);

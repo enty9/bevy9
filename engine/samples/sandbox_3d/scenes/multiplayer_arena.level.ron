@@ -1,0 +1,180 @@
+(
+    schema_version: 1,
+    name: "Multiplayer Arena",
+    world_mode: "3d",
+    world: (
+        resources: {},
+        entities: {
+            4294967294: (
+                components: {
+                    "engine_scene::components::SceneEntity": (),
+                    "engine_core::guid::EntityGuid": ("ed400000-0000-4000-8000-000000000101"),
+                    "bevy_ecs::name::Name": "Network Session",
+                    "bevy_transform::components::transform::Transform": (
+                        translation: (0.0, 0.0, 0.0),
+                        rotation: (0.0, 0.0, 0.0, 1.0),
+                        scale: (1.0, 1.0, 1.0),
+                    ),
+                    "bevy_camera::visibility::Visibility": Inherited,
+                    "engine_net::components::NetSession": (
+                        net_config: Some(("ed400000-0000-4000-8000-000000000001")),
+                        auto_start: true,
+                        role: ListenServer,
+                        bind_address: "127.0.0.1:7777",
+                        connect_address: "127.0.0.1:7777",
+                        pie_loopback_clients: 1,
+                    ),
+                },
+            ),
+            4294967293: (
+                components: {
+                    "engine_scene::components::SceneEntity": (),
+                    "engine_core::guid::EntityGuid": ("ed400000-0000-4000-8000-000000000102"),
+                    "bevy_ecs::name::Name": "Arena Floor",
+                    "bevy_transform::components::transform::Transform": (
+                        translation: (0.0, -0.1, 0.0),
+                        rotation: (0.0, 0.0, 0.0, 1.0),
+                        scale: (1.0, 1.0, 1.0),
+                    ),
+                    "bevy_camera::visibility::Visibility": Inherited,
+                    "engine_scene::components::MeshPrimitive3d": Cube(size: (24.0, 0.2, 24.0)),
+                    "engine_scene::components::StandardMaterialDesc": (
+                        base_color: Srgba((red: 0.16, green: 0.19, blue: 0.25, alpha: 1.0)),
+                        base_color_texture: None,
+                        metallic: 0.05,
+                        perceptual_roughness: 0.82,
+                        emissive: (red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0),
+                    ),
+                },
+            ),
+            4294967292: (
+                components: {
+                    "engine_scene::components::SceneEntity": (),
+                    "engine_core::guid::EntityGuid": ("ed400000-0000-4000-8000-000000000103"),
+                    "bevy_ecs::name::Name": "Predicted Player",
+                    "bevy_transform::components::transform::Transform": (
+                        translation: (0.0, 0.6, 2.5),
+                        rotation: (0.0, 0.0, 0.0, 1.0),
+                        scale: (1.0, 1.0, 1.0),
+                    ),
+                    "bevy_camera::visibility::Visibility": Inherited,
+                    "engine_scene::components::MeshPrimitive3d": Cylinder(radius: 0.4, height: 1.2),
+                    "engine_scene::components::StandardMaterialDesc": (
+                        base_color: Srgba((red: 0.28, green: 0.84, blue: 0.48, alpha: 1.0)),
+                        base_color_texture: None,
+                        metallic: 0.1,
+                        perceptual_roughness: 0.4,
+                        emissive: (red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0),
+                    ),
+                    "engine_net::components::Replicated": (
+                        net_id: 0,
+                        owner: LocalHost,
+                        replicate_transform: true,
+                        replicate_visibility: true,
+                        replicate_state: true,
+                        priority: 200,
+                        relevancy_radius: 0.0,
+                        prefab_uuid: None,
+                    ),
+                    "engine_net::components::ReplicatedState": (
+                        values: {
+                            "team": String("alpha"),
+                        },
+                    ),
+                    "engine_net::components::PredictedController": (
+                        move_speed: 6.5,
+                        sprint_multiplier: 1.5,
+                        jump_speed: 7.5,
+                        gravity: 20.0,
+                        ground_y: 0.6,
+                        mode_2d: false,
+                        reconciliation_threshold: 0.02,
+                        smoothing_rate: 14.0,
+                    ),
+                    "engine_net::components::NetworkView": (
+                        relevancy_scale: 1.0,
+                    ),
+                },
+            ),
+            4294967291: (
+                components: {
+                    "engine_scene::components::SceneEntity": (),
+                    "engine_core::guid::EntityGuid": ("ed400000-0000-4000-8000-000000000104"),
+                    "bevy_ecs::name::Name": "Server Beacon",
+                    "bevy_transform::components::transform::Transform": (
+                        translation: (0.0, 1.2, -2.5),
+                        rotation: (0.0, 0.0, 0.0, 1.0),
+                        scale: (1.0, 1.0, 1.0),
+                    ),
+                    "bevy_camera::visibility::Visibility": Inherited,
+                    "engine_scene::components::MeshPrimitive3d": Sphere(radius: 0.55),
+                    "engine_scene::components::StandardMaterialDesc": (
+                        base_color: Srgba((red: 0.24, green: 0.76, blue: 0.96, alpha: 1.0)),
+                        base_color_texture: None,
+                        metallic: 0.25,
+                        perceptual_roughness: 0.25,
+                        emissive: (red: 0.08, green: 0.26, blue: 0.38, alpha: 1.0),
+                    ),
+                    "engine_net::components::Replicated": (
+                        net_id: 0,
+                        owner: Server,
+                        replicate_transform: true,
+                        replicate_visibility: true,
+                        replicate_state: true,
+                        priority: 150,
+                        relevancy_radius: 25.0,
+                        prefab_uuid: None,
+                    ),
+                    "engine_net::components::ReplicatedState": (
+                        values: {
+                            "status": String("standby"),
+                            "pulses": Int(0),
+                        },
+                    ),
+                    "engine_scripting::component::ScriptComponent": (
+                        script: Some(("ed400000-0000-4000-8000-000000000002")),
+                        enabled: true,
+                        properties: (
+                            values: {},
+                        ),
+                    ),
+                },
+            ),
+            4294967290: (
+                components: {
+                    "engine_scene::components::SceneEntity": (),
+                    "engine_core::guid::EntityGuid": ("ed400000-0000-4000-8000-000000000105"),
+                    "bevy_ecs::name::Name": "Arena Sun",
+                    "bevy_transform::components::transform::Transform": (
+                        translation: (10.0, 18.0, 10.0),
+                        rotation: (-0.4086679, 0.2983547, 0.14335296, 0.8505439),
+                        scale: (1.0, 1.0, 1.0),
+                    ),
+                    "bevy_camera::visibility::Visibility": Inherited,
+                    "engine_scene::components::SceneDirectionalLight": (
+                        color: Srgba((red: 1.0, green: 0.98, blue: 0.95, alpha: 1.0)),
+                        illuminance: 15000.0,
+                        shadows_enabled: true,
+                    ),
+                },
+            ),
+            4294967289: (
+                components: {
+                    "engine_scene::components::SceneEntity": (),
+                    "engine_core::guid::EntityGuid": ("ed400000-0000-4000-8000-000000000106"),
+                    "bevy_ecs::name::Name": "Arena Camera",
+                    "bevy_transform::components::transform::Transform": (
+                        translation: (0.0, 8.5, 13.5),
+                        rotation: (-0.23344536, 0.0, 0.0, 0.9723699),
+                        scale: (1.0, 1.0, 1.0),
+                    ),
+                    "bevy_camera::visibility::Visibility": Inherited,
+                    "engine_scene::components::SceneCamera3d": (
+                        active: true,
+                        fov_degrees: 50.0,
+                    ),
+                },
+            ),
+        },
+    ),
+)

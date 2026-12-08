@@ -1,0 +1,14 @@
+(
+    schema_version: 1,
+    uuid: ("ed400000-0000-4000-8000-000000000002"),
+    kind: script,
+    source_hash: "81391c14a1014f934ac95c54f1f902291faf430abb7d1ba5e91806937859c203",
+    tags: [
+        "networking",
+        "stage10_4",
+    ],
+    dependencies: [],
+    import_settings: (
+        kind: "generic",
+    ),
+)

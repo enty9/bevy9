@@ -430,19 +430,6 @@ pub fn collect_subtree_entities(world: &World, root: Entity) -> Vec<Entity> {
         return Vec::new();
     }
 
-    let mut parent_to_children: HashMap<Entity, Vec<Entity>> = HashMap::new();
-    for archetype in world.archetypes().iter() {
-        for arch_entity in archetype.entities() {
-            let entity = arch_entity.id();
-            if let Some(child_of) = world.get::<ChildOf>(entity) {
-                parent_to_children
-                    .entry(child_of.parent())
-                    .or_default()
-                    .push(entity);
-            }
-        }
-    }
-
     let mut ordered = Vec::new();
     let mut visited = HashSet::new();
     let mut queue = std::collections::VecDeque::new();
@@ -451,16 +438,11 @@ pub fn collect_subtree_entities(world: &World, root: Entity) -> Vec<Entity> {
 
     while let Some(current) = queue.pop_front() {
         ordered.push(current);
-        let mut children_list = Vec::new();
         if let Some(children) = world.get::<Children>(current) {
-            children_list.extend(children.iter());
-        }
-        if let Some(scanned) = parent_to_children.get(&current) {
-            children_list.extend(scanned.iter().copied());
-        }
-        for child in children_list {
-            if visited.insert(child) && world.get_entity(child).is_ok() {
-                queue.push_back(child);
+            for &child in children {
+                if visited.insert(child) && world.get_entity(child).is_ok() {
+                    queue.push_back(child);
+                }
             }
         }
     }

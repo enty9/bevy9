@@ -1,3 +1,6 @@
+export { matchesShortcutKey } from "./shortcuts.ts";
+export { normalizeVisualScriptPath } from "./visualScriptMeta.ts";
+
 export const VISUAL_SCRIPT_VERSION = 1 as const;
 
 export type VisualVarType =
@@ -1959,22 +1962,6 @@ export function classifyBeforeInputEditKind(inputType: string): TextHistoryEditK
   return DISCRETE_BEFORE_INPUT_TYPES.has(inputType) ? "discrete" : "typing";
 }
 
-/**
- * Matches a keyboard shortcut letter across both Latin remapped layouts (QWERTY/QWERTZ/AZERTY/Dvorak)
- * and non-Latin layouts (e.g. Russian/Cyrillic where `key` is non-ASCII and `code` is physical `KeyZ`).
- */
-export function matchesShortcutKey(
-  key: string,
-  code: string,
-  expectedLetter: string,
-  expectedCode: string,
-): boolean {
-  if (/^[a-z]$/i.test(key)) {
-    return key.toLowerCase() === expectedLetter.toLowerCase();
-  }
-  return code === expectedCode;
-}
-
 function clampSelection(
   textLength: number,
   selectionStart: number,
@@ -2470,39 +2457,4 @@ export function applyNewlineAutoIndent(
   const text = source.slice(0, start) + insertion + source.slice(end);
   const caret = start + insertion.length;
   return { text, selectionStart: caret, selectionEnd: caret };
-}
-
-/**
- * Normalizes a user-provided script file name into a safe assets-relative `.rhai` path.
- * Returns `null` if invalid or attempting path traversal.
- */
-export function normalizeVisualScriptPath(
-  rawName: string,
-  folder = "",
-): string | null {
-  const cleaned = rawName.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
-  if (!cleaned) {
-    return null;
-  }
-  const withExt = cleaned.toLowerCase().endsWith(".rhai")
-    ? cleaned
-    : `${cleaned}.rhai`;
-  const cleanFolder = folder.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
-  const combined =
-    withExt.includes("/") || !cleanFolder
-      ? withExt
-      : `${cleanFolder}/${withExt}`;
-  const segments = combined.split("/");
-  for (const seg of segments) {
-    if (
-      !seg ||
-      seg === "." ||
-      seg === ".." ||
-      seg.startsWith(".") ||
-      /[\\:*?"<>|]/.test(seg)
-    ) {
-      return null;
-    }
-  }
-  return combined;
 }

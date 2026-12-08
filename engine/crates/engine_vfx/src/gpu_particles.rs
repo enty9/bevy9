@@ -40,7 +40,7 @@ use bevy_render::{
     renderer::{RenderContext, RenderDevice, RenderGraph, RenderQueue, ViewQuery},
     texture::{FallbackImage, GpuImage},
     view::{ExtractedView, Msaa, ViewDepthStencilTexture, ViewTarget},
-    Extract, ExtractSchedule, MainWorld, Render, RenderApp, RenderStartup, RenderSystems,
+    Extract, ExtractSchedule, MainWorld, Render, RenderApp, RenderSystems,
 };
 use bevy_shader::Shader;
 use bevy_time::Time;
@@ -101,8 +101,8 @@ impl Plugin for GpuVfxParticlesPlugin {
         render_app
             .init_resource::<ExtractedVfxFrame>()
             .init_resource::<GpuVfxEmitterStore>()
+            .init_resource::<VfxPipelinesState>()
             .init_resource::<SpecializedRenderPipelines<VfxParticleRenderPipeline>>()
-            .add_systems(RenderStartup, init_vfx_pipelines)
             .add_systems(
                 ExtractSchedule,
                 (
@@ -251,6 +251,7 @@ struct GpuVfxEmitterStore {
     entries: HashMap<EmitterKey, GpuEmitterEntry>,
     ordered_keys: Vec<EmitterKey>,
     last_reset_generation: u64,
+    frame_counter: u64,
 }
 
 struct GpuEmitterEntry {
@@ -274,17 +275,21 @@ struct GpuEmitterEntry {
     simulate_active: bool,
 }
 
-#[derive(Resource)]
 struct VfxPipelines {
     compute_layout: BindGroupLayoutDescriptor,
     compute_pipeline: CachedComputePipelineId,
     view_layout: BindGroupLayoutDescriptor,
     render_emitter_layout: BindGroupLayoutDescriptor,
     sampler: Sampler,
-    frame_counter: u64,
+    render_pipeline: VfxParticleRenderPipeline,
 }
 
-#[derive(Resource, Clone)]
+#[derive(Resource, Default)]
+struct VfxPipelinesState {
+    inner: Option<VfxPipelines>,
+}
+
+#[derive(Clone)]
 struct VfxParticleRenderPipeline {
     shader: Handle<Shader>,
     view_layout: BindGroupLayoutDescriptor,
@@ -367,11 +372,10 @@ struct VfxViewBindGroup {
     bind_group: BindGroup,
 }
 
-fn init_vfx_pipelines(
-    mut commands: Commands,
-    render_device: Res<RenderDevice>,
-    pipeline_cache: Res<PipelineCache>,
-) {
+fn create_vfx_pipelines(
+    render_device: &RenderDevice,
+    pipeline_cache: &PipelineCache,
+) -> VfxPipelines {
     let compute_layout = BindGroupLayoutDescriptor::new(
         "engine_vfx_compute_layout",
         &BindGroupLayoutEntries::sequential(
@@ -424,20 +428,18 @@ fn init_vfx_pipelines(
 
     let render_shader = Handle::Uuid(PARTICLE_RENDER_SHADER_UUID, Default::default());
 
-    commands.insert_resource(VfxPipelines {
+    VfxPipelines {
         compute_layout,
         compute_pipeline,
         view_layout: view_layout.clone(),
         render_emitter_layout: render_emitter_layout.clone(),
         sampler,
-        frame_counter: 0,
-    });
-
-    commands.insert_resource(VfxParticleRenderPipeline {
-        shader: render_shader,
-        view_layout,
-        emitter_layout: render_emitter_layout,
-    });
+        render_pipeline: VfxParticleRenderPipeline {
+            shader: render_shader,
+            view_layout,
+            emitter_layout: render_emitter_layout,
+        },
+    }
 }
 
 type ExtractVfxEmitterQuery<'w, 's> = Query<
@@ -519,7 +521,7 @@ fn extract_vfx_particles(
     frame.enabled = opts.enabled;
     frame.reset_generation = opts.reset_generation;
 
-    if !opts.enabled {
+    if !opts.enabled || emitters.is_empty() {
         return;
     }
 
@@ -944,21 +946,26 @@ fn pack_spawn_shape(shape: &VfxSpawnShape) -> (Vec4, bool) {
 fn prepare_vfx_buffers(
     frame: Res<ExtractedVfxFrame>,
     mut store: ResMut<GpuVfxEmitterStore>,
-    mut pipelines: ResMut<VfxPipelines>,
+    mut pipelines_state: ResMut<VfxPipelinesState>,
     render_device: Res<RenderDevice>,
     render_queue: Res<RenderQueue>,
     pipeline_cache: Res<PipelineCache>,
     gpu_images: Res<RenderAssets<GpuImage>>,
     fallback_image: Res<FallbackImage>,
 ) {
-    pipelines.frame_counter = pipelines.frame_counter.wrapping_add(1);
-    let current_frame = pipelines.frame_counter;
+    store.frame_counter = store.frame_counter.wrapping_add(1);
+    let current_frame = store.frame_counter;
 
-    if !frame.enabled {
+    if !frame.enabled || frame.jobs.is_empty() {
         store.entries.clear();
         store.ordered_keys.clear();
+        store.last_reset_generation = frame.reset_generation;
         return;
     }
+
+    let pipelines = pipelines_state
+        .inner
+        .get_or_insert_with(|| create_vfx_pipelines(&render_device, &pipeline_cache));
 
     let global_reset = frame.reset_generation != store.last_reset_generation;
     store.last_reset_generation = frame.reset_generation;
@@ -1132,7 +1139,7 @@ fn prepare_vfx_view_bind_groups(
     mut commands: Commands,
     frame: Res<ExtractedVfxFrame>,
     views: Query<(Entity, &ExtractedView)>,
-    pipelines: Option<Res<VfxPipelines>>,
+    pipelines_state: Res<VfxPipelinesState>,
     pipeline_cache: Res<PipelineCache>,
     render_device: Res<RenderDevice>,
     render_queue: Res<RenderQueue>,
@@ -1140,7 +1147,7 @@ fn prepare_vfx_view_bind_groups(
     if !frame.enabled || frame.jobs.is_empty() {
         return;
     }
-    let Some(pipelines) = pipelines else {
+    let Some(pipelines) = pipelines_state.inner.as_ref() else {
         return;
     };
     let view_bgl = pipeline_cache.get_bind_group_layout(&pipelines.view_layout);
@@ -1186,13 +1193,13 @@ fn dispatch_vfx_compute(
     mut render_context: RenderContext,
     frame: Res<ExtractedVfxFrame>,
     store: Res<GpuVfxEmitterStore>,
-    pipelines: Option<Res<VfxPipelines>>,
+    pipelines_state: Res<VfxPipelinesState>,
     pipeline_cache: Res<PipelineCache>,
 ) {
     if !frame.enabled || store.ordered_keys.is_empty() {
         return;
     }
-    let Some(pipelines) = pipelines else {
+    let Some(pipelines) = pipelines_state.inner.as_ref() else {
         return;
     };
     let Some(compute_pipeline) = pipeline_cache.get_compute_pipeline(pipelines.compute_pipeline)
@@ -1313,7 +1320,7 @@ fn render_vfx_particles_3d(
     view: RenderVfx3dViewQuery,
     frame: Res<ExtractedVfxFrame>,
     store: Res<GpuVfxEmitterStore>,
-    render_pipeline: Option<Res<VfxParticleRenderPipeline>>,
+    pipelines_state: Res<VfxPipelinesState>,
     mut specialized: ResMut<SpecializedRenderPipelines<VfxParticleRenderPipeline>>,
     pipeline_cache: Res<PipelineCache>,
     mut ctx: RenderContext,
@@ -1330,7 +1337,7 @@ fn render_vfx_particles_3d(
     if !has_3d {
         return;
     }
-    let Some(render_pipeline) = render_pipeline else {
+    let Some(render_pipeline) = pipelines_state.inner.as_ref().map(|p| &p.render_pipeline) else {
         return;
     };
 
@@ -1356,7 +1363,7 @@ fn render_vfx_particles_3d(
             blend_mode: entry.blend_mode,
             has_depth: true,
         };
-        let pid = specialized.specialize(&pipeline_cache, &render_pipeline, pkey);
+        let pid = specialized.specialize(&pipeline_cache, render_pipeline, pkey);
         emitter_pipelines.push((entry, pid));
     }
 
@@ -1394,7 +1401,7 @@ fn render_vfx_particles_2d(
     view: ViewQuery<(&ExtractedCamera, &ViewTarget, Option<&VfxViewBindGroup>), With<Camera2d>>,
     frame: Res<ExtractedVfxFrame>,
     store: Res<GpuVfxEmitterStore>,
-    render_pipeline: Option<Res<VfxParticleRenderPipeline>>,
+    pipelines_state: Res<VfxPipelinesState>,
     mut specialized: ResMut<SpecializedRenderPipelines<VfxParticleRenderPipeline>>,
     pipeline_cache: Res<PipelineCache>,
     mut ctx: RenderContext,
@@ -1411,7 +1418,7 @@ fn render_vfx_particles_2d(
     if !has_2d {
         return;
     }
-    let Some(render_pipeline) = render_pipeline else {
+    let Some(render_pipeline) = pipelines_state.inner.as_ref().map(|p| &p.render_pipeline) else {
         return;
     };
 
@@ -1435,7 +1442,7 @@ fn render_vfx_particles_2d(
             blend_mode: entry.blend_mode,
             has_depth: false,
         };
-        let pid = specialized.specialize(&pipeline_cache, &render_pipeline, pkey);
+        let pid = specialized.specialize(&pipeline_cache, render_pipeline, pkey);
         emitter_pipelines.push((entry, pid));
     }
 

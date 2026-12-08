@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use bevy_asset::{AssetServer, Assets};
+use bevy_asset::{AssetServer, Assets, Handle};
 use bevy_camera::{
     visibility::Visibility, Camera, Camera2d, Camera3d, OrthographicProjection,
     PerspectiveProjection, Projection,
@@ -14,6 +14,7 @@ use bevy_ecs::{
     entity::Entity,
     hierarchy::ChildOf,
     query::{Added, Changed, Or, With, Without},
+    resource::Resource,
     system::{Commands, Query, Res, ResMut},
 };
 use bevy_image::{Image, TextureAtlas, TextureAtlasLayout};
@@ -51,10 +52,101 @@ pub struct HydratedGltfModelRoot;
 #[derive(Component, Debug, Default, Clone, Copy)]
 pub struct HydratedTilemapTile;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum PrimitiveMeshKey {
+    Cube3d([i64; 3]),
+    Sphere3d(i64),
+    Plane3d([i64; 2]),
+    Cylinder3d(i64, i64),
+    Rect2d([i64; 2]),
+    Circle2d(i64),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct AtlasLayoutKey {
+    uuid: AssetUuid,
+    grid_cols: u32,
+    grid_rows: u32,
+    tile_w: u32,
+    tile_h: u32,
+    pad_x: u32,
+    pad_y: u32,
+    off_x: u32,
+    off_y: u32,
+}
+
+fn quantize_dim(value: f32) -> i64 {
+    if value.is_finite() {
+        (f64::from(value) * 10_000.0).round() as i64
+    } else {
+        0
+    }
+}
+
+fn mesh_key_3d(primitive: &MeshPrimitive3d) -> PrimitiveMeshKey {
+    match *primitive {
+        MeshPrimitive3d::Cube { size } => PrimitiveMeshKey::Cube3d([
+            quantize_dim(size.x),
+            quantize_dim(size.y),
+            quantize_dim(size.z),
+        ]),
+        MeshPrimitive3d::Sphere { radius } => PrimitiveMeshKey::Sphere3d(quantize_dim(radius.max(0.001))),
+        MeshPrimitive3d::Plane { size } => {
+            PrimitiveMeshKey::Plane3d([quantize_dim(size.x), quantize_dim(size.y)])
+        }
+        MeshPrimitive3d::Cylinder { radius, height } => PrimitiveMeshKey::Cylinder3d(
+            quantize_dim(radius.max(0.001)),
+            quantize_dim(height.max(0.001)),
+        ),
+    }
+}
+
+fn mesh_key_2d(primitive: &MeshPrimitive2d) -> PrimitiveMeshKey {
+    match *primitive {
+        MeshPrimitive2d::Rectangle { size } => {
+            PrimitiveMeshKey::Rect2d([quantize_dim(size.x), quantize_dim(size.y)])
+        }
+        MeshPrimitive2d::Circle { radius } => {
+            PrimitiveMeshKey::Circle2d(quantize_dim(radius.max(0.001)))
+        }
+    }
+}
+
+/// ECS resource caching hydrated primitive [`Mesh`] handles and [`TextureAtlasLayout`] handles
+/// so scenes with repeated primitives or sprite sheets share GPU buffers and skip redundant
+/// mesh generation and tangent calculation.
+#[derive(Resource, Default, Debug)]
+pub struct HydrationCache {
+    meshes: HashMap<PrimitiveMeshKey, Handle<Mesh>>,
+    atlas_layouts: HashMap<AtlasLayoutKey, (Handle<TextureAtlasLayout>, usize)>,
+}
+
+impl HydrationCache {
+    /// Returns the number of cached primitive mesh handles.
+    #[must_use]
+    pub fn cached_mesh_count(&self) -> usize {
+        self.meshes.len()
+    }
+
+    /// Returns the number of cached texture atlas layout handles.
+    #[must_use]
+    pub fn cached_atlas_layout_count(&self) -> usize {
+        self.atlas_layouts.len()
+    }
+
+    /// Clears all cached mesh and texture atlas layout handles.
+    pub fn clear(&mut self) {
+        self.meshes.clear();
+        self.atlas_layouts.clear();
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn hydrate_3d_meshes_and_materials(
     mut commands: Commands,
     mut meshes: Option<ResMut<Assets<Mesh>>>,
     mut standard_materials: Option<ResMut<Assets<StandardMaterial>>>,
+    mut cache: Option<ResMut<HydrationCache>>,
     registry: Option<Res<SharedAssetRegistry>>,
     asset_server: Option<Res<AssetServer>>,
     mesh_3d_query: Query<(Entity, &MeshPrimitive3d), Changed<MeshPrimitive3d>>,
@@ -62,21 +154,36 @@ pub(crate) fn hydrate_3d_meshes_and_materials(
 ) {
     if let Some(meshes) = meshes.as_deref_mut() {
         for (entity, primitive) in &mesh_3d_query {
-            let mut mesh = match *primitive {
-                MeshPrimitive3d::Cube { size } => Mesh::from(Cuboid::from_size(size)),
-                MeshPrimitive3d::Sphere { radius } => Mesh::from(Sphere::new(radius.max(0.001))),
-                MeshPrimitive3d::Plane { size } => {
-                    Mesh::from(Plane3d::default().mesh().size(size.x, size.y))
+            let key = mesh_key_3d(primitive);
+            let cached_handle = cache
+                .as_deref()
+                .and_then(|c| c.meshes.get(&key))
+                .filter(|h| meshes.contains(h.id()))
+                .cloned();
+            let handle = if let Some(handle) = cached_handle {
+                handle
+            } else {
+                let mut mesh = match *primitive {
+                    MeshPrimitive3d::Cube { size } => Mesh::from(Cuboid::from_size(size)),
+                    MeshPrimitive3d::Sphere { radius } => Mesh::from(Sphere::new(radius.max(0.001))),
+                    MeshPrimitive3d::Plane { size } => {
+                        Mesh::from(Plane3d::default().mesh().size(size.x, size.y))
+                    }
+                    MeshPrimitive3d::Cylinder { radius, height } => {
+                        Mesh::from(Cylinder::new(radius.max(0.001), height.max(0.001)))
+                    }
+                };
+                // Graph materials can supply a tangent-space normal even when the basic material does not.
+                if !mesh.contains_attribute(Mesh::ATTRIBUTE_TANGENT) {
+                    let _ = mesh.generate_tangents();
                 }
-                MeshPrimitive3d::Cylinder { radius, height } => {
-                    Mesh::from(Cylinder::new(radius.max(0.001), height.max(0.001)))
+                let handle = meshes.add(mesh);
+                if let Some(cache) = cache.as_deref_mut() {
+                    cache.meshes.insert(key, handle.clone());
                 }
+                handle
             };
-            // Graph materials can supply a tangent-space normal even when the basic material does not.
-            if !mesh.contains_attribute(Mesh::ATTRIBUTE_TANGENT) {
-                let _ = mesh.generate_tangents();
-            }
-            commands.entity(entity).insert(Mesh3d(meshes.add(mesh)));
+            commands.entity(entity).insert(Mesh3d(handle));
         }
     }
 
@@ -106,16 +213,32 @@ pub(crate) fn hydrate_2d_meshes_and_materials(
     mut commands: Commands,
     mut meshes: Option<ResMut<Assets<Mesh>>>,
     mut color_materials: Option<ResMut<Assets<ColorMaterial>>>,
+    mut cache: Option<ResMut<HydrationCache>>,
     mesh_2d_query: Query<(Entity, &MeshPrimitive2d), Changed<MeshPrimitive2d>>,
     mat_2d_query: Query<(Entity, &ColorMaterialDesc), Changed<ColorMaterialDesc>>,
 ) {
     if let Some(meshes) = meshes.as_deref_mut() {
         for (entity, primitive) in &mesh_2d_query {
-            let mesh = match *primitive {
-                MeshPrimitive2d::Rectangle { size } => Mesh::from(Rectangle::from_size(size)),
-                MeshPrimitive2d::Circle { radius } => Mesh::from(Circle::new(radius.max(0.001))),
+            let key = mesh_key_2d(primitive);
+            let cached_handle = cache
+                .as_deref()
+                .and_then(|c| c.meshes.get(&key))
+                .filter(|h| meshes.contains(h.id()))
+                .cloned();
+            let handle = if let Some(handle) = cached_handle {
+                handle
+            } else {
+                let mesh = match *primitive {
+                    MeshPrimitive2d::Rectangle { size } => Mesh::from(Rectangle::from_size(size)),
+                    MeshPrimitive2d::Circle { radius } => Mesh::from(Circle::new(radius.max(0.001))),
+                };
+                let handle = meshes.add(mesh);
+                if let Some(cache) = cache.as_deref_mut() {
+                    cache.meshes.insert(key, handle.clone());
+                }
+                handle
             };
-            commands.entity(entity).insert(Mesh2d(meshes.add(mesh)));
+            commands.entity(entity).insert(Mesh2d(handle));
         }
     }
 
@@ -146,6 +269,7 @@ pub(crate) fn hydrate_sprites(
     asset_server: Option<Res<AssetServer>>,
     images: Option<Res<Assets<Image>>>,
     mut atlas_layouts: Option<ResMut<Assets<TextureAtlasLayout>>>,
+    mut cache: Option<ResMut<HydrationCache>>,
     sprite_query: SpriteDescriptors,
 ) {
     for (entity, desc, animation, previous) in &sprite_query {
@@ -156,8 +280,9 @@ pub(crate) fn hydrate_sprites(
             flip_y: desc.flip_y,
             ..Default::default()
         };
-        if images.is_some() && let (Some(uuid), Some(reg), Some(server)) =
-            (desc.texture, registry.as_deref(), asset_server.as_deref())
+        if images.is_some()
+            && let (Some(uuid), Some(reg), Some(server)) =
+                (desc.texture, registry.as_deref(), asset_server.as_deref())
             && let Some(handle) = load_image_by_uuid(uuid, reg, server)
         {
             sprite.image = handle;
@@ -174,13 +299,43 @@ pub(crate) fn hydrate_sprites(
                 })
                 .or(desc.atlas_index);
             if let (Some(idx), Some(layouts)) = (index, atlas_layouts.as_deref_mut())
-                && let Some(layout) = build_atlas_layout_for_uuid(uuid, reg)
+                && let Some(grid) = reg.image_settings(uuid).and_then(|s| s.atlas_grid)
             {
-                let idx = if idx < layout.len() { idx } else { 0 };
-                sprite.texture_atlas = Some(TextureAtlas {
-                    layout: layouts.add(layout),
-                    index: idx,
-                });
+                let key = AtlasLayoutKey {
+                    uuid,
+                    grid_cols: grid.columns.max(1),
+                    grid_rows: grid.rows.max(1),
+                    tile_w: grid.tile_size[0].max(1),
+                    tile_h: grid.tile_size[1].max(1),
+                    pad_x: grid.padding[0],
+                    pad_y: grid.padding[1],
+                    off_x: grid.offset[0],
+                    off_y: grid.offset[1],
+                };
+                let cached_layout = cache
+                    .as_deref()
+                    .and_then(|c| c.atlas_layouts.get(&key))
+                    .filter(|(h, _)| layouts.contains(h.id()))
+                    .cloned();
+                let resolved = if let Some(hit) = cached_layout {
+                    Some(hit)
+                } else {
+                    build_atlas_layout_for_uuid(uuid, reg).map(|layout| {
+                        let len = layout.len();
+                        let handle = layouts.add(layout);
+                        if let Some(cache) = cache.as_deref_mut() {
+                            cache.atlas_layouts.insert(key, (handle.clone(), len));
+                        }
+                        (handle, len)
+                    })
+                };
+                if let Some((layout_handle, layout_len)) = resolved {
+                    let idx = if idx < layout_len { idx } else { 0 };
+                    sprite.texture_atlas = Some(TextureAtlas {
+                        layout: layout_handle,
+                        index: idx,
+                    });
+                }
             }
         }
         commands
@@ -248,12 +403,14 @@ pub(crate) fn tag_gltf_meshes_pickable(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn hydrate_tilemaps(
     mut commands: Commands,
     registry: Option<Res<SharedAssetRegistry>>,
     asset_server: Option<Res<AssetServer>>,
     images: Option<Res<Assets<Image>>>,
     mut atlas_layouts: Option<ResMut<Assets<TextureAtlasLayout>>>,
+    mut cache: Option<ResMut<HydrationCache>>,
     tilemap_query: Query<(Entity, &SceneTilemap), Changed<SceneTilemap>>,
     existing_tiles: Query<(Entity, &ChildOf), With<HydratedTilemapTile>>,
 ) {
@@ -299,13 +456,38 @@ pub(crate) fn hydrate_tilemaps(
         });
         let atlas_layout_handle = tileset_image.as_ref().and_then(|_| {
             let layouts = atlas_layouts.as_deref_mut()?;
-            Some(layouts.add(TextureAtlasLayout::from_grid(
-                UVec2::new(tilemap.tile_size[0].max(1), tilemap.tile_size[1].max(1)),
-                tilemap.grid_columns.max(1),
-                tilemap.grid_rows.max(1),
+            let tex_uuid = tilemap.tileset_texture.unwrap_or(uuid);
+            let key = AtlasLayoutKey {
+                uuid: tex_uuid,
+                grid_cols: tilemap.grid_columns.max(1),
+                grid_rows: tilemap.grid_rows.max(1),
+                tile_w: tilemap.tile_size[0].max(1),
+                tile_h: tilemap.tile_size[1].max(1),
+                pad_x: 0,
+                pad_y: 0,
+                off_x: 0,
+                off_y: 0,
+            };
+            if let Some((hit, _)) = cache
+                .as_deref()
+                .and_then(|c| c.atlas_layouts.get(&key))
+                .filter(|(h, _)| layouts.contains(h.id()))
+            {
+                return Some(hit.clone());
+            }
+            let layout = TextureAtlasLayout::from_grid(
+                UVec2::new(key.tile_w, key.tile_h),
+                key.grid_cols,
+                key.grid_rows,
                 None,
                 None,
-            )))
+            );
+            let len = layout.len();
+            let handle = layouts.add(layout);
+            if let Some(cache) = cache.as_deref_mut() {
+                cache.atlas_layouts.insert(key, (handle.clone(), len));
+            }
+            Some(handle)
         });
 
         commands.entity(entity).insert(Pickable::default());

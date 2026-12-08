@@ -1,4 +1,4 @@
-import { decodeViewportFrame } from "./frameCodec";
+import { decodeViewportFrame } from "./frameCodec.ts";
 import {
   PROTOCOL_VERSION,
   type ClientIpcMessage,
@@ -15,18 +15,26 @@ import {
   type ViewportMode,
   type ViewportStatePayload,
   type WelcomePayload,
-} from "./types";
+} from "./types.ts";
 
 export type IpcConnectionState = "disconnected" | "connecting" | "connected";
+
+/** Initial WebSocket reconnect delay (ms) for fast startup recovery. */
+export const INITIAL_RECONNECT_BACKOFF_MS = 50;
+/** Maximum WebSocket reconnect delay (ms) under exponential backoff. */
+export const MAX_RECONNECT_BACKOFF_MS = 2000;
+/** Backoff multiplier applied on consecutive reconnect attempts. */
+export const RECONNECT_BACKOFF_MULTIPLIER = 1.5;
 
 type Listener<T> = (payload: T) => void;
 
 export class EditorIpcClient {
   private ws: WebSocket | null = null;
   private closedByCaller = false;
-  private reconnectTimer: number | null = null;
-  private backoffMs = 500;
+  private reconnectTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
+  private backoffMs = INITIAL_RECONNECT_BACKOFF_MS;
   private state: IpcConnectionState = "disconnected";
+  private viewportPaused = false;
 
   private readonly stateListeners = new Set<Listener<IpcConnectionState>>();
   private readonly welcomeListeners = new Set<Listener<WelcomePayload>>();
@@ -43,7 +51,11 @@ export class EditorIpcClient {
   private readonly errorListeners = new Set<Listener<string>>();
   private readonly frameListeners = new Set<Listener<DecodedViewportFrame>>();
 
-  constructor(private readonly url: string) {}
+  private readonly url: string;
+
+  constructor(url: string) {
+    this.url = url;
+  }
 
   getConnectionState(): IpcConnectionState {
     return this.state;
@@ -51,6 +63,7 @@ export class EditorIpcClient {
 
   connect(): void {
     this.closedByCaller = false;
+    this.backoffMs = INITIAL_RECONNECT_BACKOFF_MS;
     this.clearReconnectTimer();
     this.openSocket();
   }
@@ -92,6 +105,12 @@ export class EditorIpcClient {
       space: next.space,
       snap: next.snap,
     });
+  }
+
+  /** Pauses or resumes offscreen viewport GPU readback and frame streaming on the host. */
+  setViewportPaused(paused: boolean): void {
+    this.viewportPaused = paused;
+    this.send({ type: "set_viewport_paused", paused });
   }
 
   ping(nonce = Date.now()): void {
@@ -210,13 +229,19 @@ export class EditorIpcClient {
       if (this.ws !== ws || this.closedByCaller) {
         return;
       }
-      this.backoffMs = 500;
+      this.backoffMs = INITIAL_RECONNECT_BACKOFF_MS;
       this.setState("connected");
       this.send({
         type: "hello",
         protocol_version: PROTOCOL_VERSION,
         client_name: "bevy9-editor-ui",
       });
+      if (this.viewportPaused) {
+        this.send({
+          type: "set_viewport_paused",
+          paused: true,
+        });
+      }
     };
 
     ws.onmessage = (event) => {
@@ -225,6 +250,9 @@ export class EditorIpcClient {
       }
 
       if (event.data instanceof ArrayBuffer) {
+        if (this.frameListeners.size === 0) {
+          return;
+        }
         const frame = decodeViewportFrame(event.data);
         if (frame) {
           for (const listener of this.frameListeners) {
@@ -351,8 +379,11 @@ export class EditorIpcClient {
   private scheduleReconnect(): void {
     this.clearReconnectTimer();
     const delay = this.backoffMs;
-    this.backoffMs = Math.min(Math.round(this.backoffMs * 1.6), 3000);
-    this.reconnectTimer = window.setTimeout(() => {
+    this.backoffMs = Math.min(
+      Math.round(this.backoffMs * RECONNECT_BACKOFF_MULTIPLIER),
+      MAX_RECONNECT_BACKOFF_MS,
+    );
+    this.reconnectTimer = globalThis.setTimeout(() => {
       this.reconnectTimer = null;
       this.openSocket();
     }, delay);
@@ -360,7 +391,7 @@ export class EditorIpcClient {
 
   private clearReconnectTimer(): void {
     if (this.reconnectTimer !== null) {
-      window.clearTimeout(this.reconnectTimer);
+      globalThis.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
   }

@@ -237,6 +237,10 @@ impl ProjectManifest {
         self.defaults
             .terrain
             .validate()
+            .map_err(ProjectManifestError::Validation)?;
+        self.defaults
+            .networking
+            .validate()
             .map_err(ProjectManifestError::Validation)
     }
 

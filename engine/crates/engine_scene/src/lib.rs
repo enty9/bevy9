@@ -19,7 +19,7 @@ pub mod prelude {
             SceneCamera3d, SceneCameraActivationPolicy, SceneDirectionalLight, SceneEntity,
             SceneGltfModel, ScenePointLight, SceneTilemap, SpriteDesc, StandardMaterialDesc,
         },
-        hydration::{HydratedGltfModelRoot, HydratedTilemapTile},
+        hydration::{HydratedGltfModelRoot, HydratedTilemapTile, HydrationCache},
         model_animation::{
             current_model_state, play_model_state, validate_model_state, BlendState, ClipInput,
             ModelAnimation, ModelAnimationEvent, ModelAnimationSystems, TimelineKey,
@@ -37,7 +37,8 @@ pub mod prelude {
             normalize_prefab_path, prefab_component_override_key, prefab_field_override_key,
             resolve_prefab_abs_path, resolve_prefab_instance_root, revert_prefab_instance,
             save_prefab_to_file, spawn_prefab_from_file, sync_prefab_instance_overrides,
-            PrefabInstance, PrefabMember, CURRENT_PREFAB_VERSION, PREFAB_COMPONENT_REMOVED,
+            PrefabInstance, PrefabMember, PrefabTemplateCache, CURRENT_PREFAB_VERSION,
+            PREFAB_COMPONENT_REMOVED,
         },
         presets::{default_preset_name, spawn_preset},
         serialization::{
@@ -146,6 +147,8 @@ impl Plugin for EngineScenePlugin {
         {
             app.init_resource::<SceneCameraActivationPolicy>();
         }
+        app.init_resource::<HydrationCache>()
+            .init_resource::<PrefabTemplateCache>();
 
         let mut filter = app
             .world_mut()

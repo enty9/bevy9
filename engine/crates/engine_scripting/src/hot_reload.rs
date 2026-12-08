@@ -36,7 +36,7 @@ impl Default for ScriptHotReloadConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            poll_interval: Duration::from_millis(100),
+            poll_interval: Duration::from_millis(500),
         }
     }
 }
@@ -486,25 +486,25 @@ pub fn reload_modified_scripts(world: &mut World) -> usize {
         .unwrap_or_default();
 
     let now = Instant::now();
-    let should_poll = {
+    let has_watcher_events = !watcher_paths.is_empty();
+    let poll_due = {
         let Some(tracker) = world.get_resource::<ScriptFileTracker>() else {
             return 0;
         };
         if tracker.files.is_empty() {
             return 0;
         }
-        !watcher_paths.is_empty()
-            || config.poll_interval.is_zero()
+        config.poll_interval.is_zero()
             || tracker
                 .last_poll
                 .is_none_or(|last| now.saturating_duration_since(last) >= config.poll_interval)
     };
 
-    if !should_poll {
+    if !has_watcher_events && !poll_due {
         return 0;
     }
 
-    if let Some(mut tracker) = world.get_resource_mut::<ScriptFileTracker>() {
+    if poll_due && let Some(mut tracker) = world.get_resource_mut::<ScriptFileTracker>() {
         tracker.last_poll = Some(now);
     }
 
@@ -526,27 +526,72 @@ pub fn reload_modified_scripts(world: &mut World) -> usize {
         tracker.files.values().cloned().collect()
     };
 
+    const RACY_CLEAN_WINDOW: Duration = Duration::from_secs(2);
+    let now_system = SystemTime::now();
+    let mut candidates: Vec<(TrackedScriptFile, Option<SystemTime>)> = Vec::new();
+
+    for tracked in tracked_snapshot {
+        let reported_by_watcher = has_watcher_events
+            && (watcher_paths.contains(&tracked.abs_path)
+                || fs::canonicalize(&tracked.abs_path)
+                    .ok()
+                    .is_some_and(|canon| watcher_paths.contains(&canon)));
+
+        if !reported_by_watcher {
+            if !poll_due {
+                continue;
+            }
+            let current_mtime = fs::metadata(&tracked.abs_path)
+                .ok()
+                .and_then(|m| m.modified().ok());
+            let mtime_unchanged =
+                tracked.last_mtime.is_some() && current_mtime == tracked.last_mtime;
+            let outside_racy_window = current_mtime
+                .and_then(|m| now_system.duration_since(m).ok())
+                .is_some_and(|age| age >= RACY_CLEAN_WINDOW);
+            if mtime_unchanged && outside_racy_window {
+                continue;
+            }
+            candidates.push((tracked, current_mtime));
+        } else {
+            let current_mtime = fs::metadata(&tracked.abs_path)
+                .ok()
+                .and_then(|m| m.modified().ok());
+            candidates.push((tracked, current_mtime));
+        }
+    }
+
+    if candidates.is_empty() {
+        return 0;
+    }
+
     let Some(mut runtime) = world.remove_resource::<ScriptRuntime>() else {
         return 0;
     };
 
     let mut reloaded_count = 0usize;
 
-    for tracked in tracked_snapshot {
-        let _ = &watcher_paths;
+    for (tracked, mtime) in candidates {
         let Ok(source_code) = fs::read_to_string(&tracked.abs_path) else {
             // File may be mid-save/atomic-replace; keep current state until readable.
             continue;
         };
-        let mtime = fs::metadata(&tracked.abs_path)
-            .ok()
-            .and_then(|m| m.modified().ok());
         let hash = blake3::hash(source_code.as_bytes()).to_hex().to_string();
 
         if !tracked.has_compile_error && tracked.last_hash.as_deref() == Some(hash.as_str()) {
+            if let Some(mut tracker) = world.get_resource_mut::<ScriptFileTracker>()
+                && let Some(entry) = tracker.files.get_mut(&tracked.key)
+            {
+                entry.last_mtime = mtime;
+            }
             continue;
         }
         if tracked.has_compile_error && tracked.last_failed_hash.as_deref() == Some(hash.as_str()) {
+            if let Some(mut tracker) = world.get_resource_mut::<ScriptFileTracker>()
+                && let Some(entry) = tracker.files.get_mut(&tracked.key)
+            {
+                entry.last_mtime = mtime;
+            }
             continue;
         }
 

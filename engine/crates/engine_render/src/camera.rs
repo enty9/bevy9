@@ -656,14 +656,21 @@ pub(crate) fn update_editor_cameras(
 
     let desired_3d = state.compute_3d_transform();
     for mut transform in &mut cam3d_query {
-        *transform = desired_3d;
+        if *transform != desired_3d {
+            *transform = desired_3d;
+        }
     }
 
     let desired_2d = state.compute_2d_transform();
     for (mut transform, mut projection) in &mut cam2d_query {
-        *transform = desired_2d;
-        if let Projection::Orthographic(ortho) = &mut *projection {
-            ortho.scale = state.zoom_2d;
+        if *transform != desired_2d {
+            *transform = desired_2d;
+        }
+        if let Projection::Orthographic(ortho) = projection.as_ref()
+            && ortho.scale != state.zoom_2d
+            && let Projection::Orthographic(ortho_mut) = &mut *projection
+        {
+            ortho_mut.scale = state.zoom_2d;
         }
     }
 }

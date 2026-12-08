@@ -559,6 +559,12 @@ pub(crate) fn draw_editor_helper_icons_and_selection(
     let selected_color = SELECTION_OUTLINE_COLOR;
     let hover_color = HOVER_OUTLINE_COLOR;
     let cam3d_pos = cam3d_query.iter().next().map(GlobalTransform::translation);
+    let selected_guids = selection.guids();
+    let selected_set: Option<HashSet<EntityGuid>> = if selected_guids.len() > 4 {
+        Some(selected_guids.iter().copied().collect())
+    } else {
+        None
+    };
 
     for (
         entity,
@@ -570,12 +576,29 @@ pub(crate) fn draw_editor_helper_icons_and_selection(
         (dir_light, point_light, cam3d, cam2d),
     ) in &entities
     {
+        let has_helper = match config.camera_mode {
+            ViewportCameraMode::Mode3D => {
+                dir_light.is_some() || point_light.is_some() || cam3d.is_some() || cam2d.is_some()
+            }
+            ViewportCameraMode::Mode2D => {
+                cam2d.is_some() || point_light.is_some() || dir_light.is_some()
+            }
+        };
+        let is_selected = if selected_guids.is_empty() {
+            false
+        } else if let Some(ref set) = selected_set {
+            set.contains(guid)
+        } else {
+            selected_guids.contains(guid)
+        };
+        let is_hovered = !is_selected && hovered.guid == Some(*guid);
+        if !has_helper && !is_selected && !is_hovered {
+            continue;
+        }
         if !is_entity_hierarchy_visible(entity, vis, None, &vis_query) {
             continue;
         }
 
-        let is_selected = selection.guids().contains(guid);
-        let is_hovered = !is_selected && hovered.guid == Some(*guid);
         let center = global_tfm.translation();
         let (scale, rot, _) = global_tfm.to_scale_rotation_translation();
 

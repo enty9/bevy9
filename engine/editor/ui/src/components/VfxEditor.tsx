@@ -48,7 +48,7 @@ import {
   type VfxSpace,
   type VfxSpawnShape,
 } from "../lib/vfx";
-import { matchesShortcutKey } from "../lib/visualScript";
+import { matchesShortcutKey } from "../lib/shortcuts";
 import type { BrpClient } from "../protocol/brpClient";
 import type {
   AssetRecord,

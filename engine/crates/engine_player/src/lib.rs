@@ -31,6 +31,17 @@ use engine_scene::{load_level_from_str, EngineScenePlugin};
 use engine_scripting::{EngineScriptingPlugin, ScriptExecutionOptions, ScriptHotReloadConfig};
 use engine_vfx::{EngineVfxPlugin, VfxOptions};
 
+/// Optional CLI network role/address overrides passed to standalone player launches.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NetLaunchOverride {
+    /// Override scene `NetSession::role` (`server`, `client`, `listen_server`, `offline`).
+    pub role: Option<engine_net::NetRole>,
+    /// Override UDP bind address for `server` / `listen_server`.
+    pub bind_address: Option<String>,
+    /// Override server UDP address for `client`.
+    pub connect_address: Option<String>,
+}
+
 /// Loads a distribution directory and constructs its windowed or headless simulation.
 pub fn build_game(dir: &Path, headless: bool, max_frames: Option<u32>) -> anyhow::Result<App> {
     build_game_with_plugins(dir, headless, max_frames, &[])
@@ -42,6 +53,23 @@ pub fn build_game_with_plugins(
     headless: bool,
     max_frames: Option<u32>,
     plugins: &[&dyn engine_sdk::EnginePlugin],
+) -> anyhow::Result<App> {
+    build_game_with_options(
+        dir,
+        headless,
+        max_frames,
+        plugins,
+        &NetLaunchOverride::default(),
+    )
+}
+
+/// Loads a standalone package with optional network role and socket address overrides.
+pub fn build_game_with_options(
+    dir: &Path,
+    headless: bool,
+    max_frames: Option<u32>,
+    plugins: &[&dyn engine_sdk::EnginePlugin],
+    net_override: &NetLaunchOverride,
 ) -> anyhow::Result<App> {
     let (manifest, _) = ProjectManifest::load_from_dir(dir)?;
     let archive = Arc::new(PakArchive::open(dir.join("game.pak")).context("opening game.pak")?);
@@ -139,6 +167,13 @@ pub fn build_game_with_plugins(
         false,
     ));
     app.add_plugins(engine_terrain::EngineTerrainPlugin);
+    let mut net_options =
+        engine_net::NetOptions::from_settings(manifest.defaults.networking, true, false);
+    net_options.role_override = net_override.role;
+    net_options.bind_override = net_override.bind_address.clone();
+    net_options.connect_override = net_override.connect_address.clone();
+    app.insert_resource(net_options);
+    app.add_plugins(engine_net::EngineNetPlugin);
     engine_sdk::install(&mut app, plugins, false)?;
     app.add_plugins(EngineScriptingPlugin);
     if !headless {

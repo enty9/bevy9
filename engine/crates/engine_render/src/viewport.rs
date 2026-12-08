@@ -1,5 +1,10 @@
 //! Offscreen and native-window viewport transport (`ViewportTransport`).
 
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+
 use bevy_asset::{Assets, Handle};
 use bevy_camera::{ClearColor, Projection, RenderTarget};
 use bevy_color::Color;
@@ -146,16 +151,32 @@ pub struct ViewportFramePacket {
 pub struct ViewportFrameChannel {
     sender: Sender<ViewportFramePacket>,
     receiver: Receiver<ViewportFramePacket>,
+    capture_enabled: Arc<AtomicBool>,
 }
 
 impl Default for ViewportFrameChannel {
     fn default() -> Self {
         let (sender, receiver) = bounded(2);
-        Self { sender, receiver }
+        Self {
+            sender,
+            receiver,
+            capture_enabled: Arc::new(AtomicBool::new(true)),
+        }
     }
 }
 
 impl ViewportFrameChannel {
+    /// Enables or disables offscreen GPU readback unpacking and packet delivery.
+    pub fn set_capture_enabled(&self, enabled: bool) {
+        self.capture_enabled.store(enabled, Ordering::Relaxed);
+    }
+
+    /// Returns `true` when offscreen viewport frame capture is currently enabled.
+    #[must_use]
+    pub fn is_capture_enabled(&self) -> bool {
+        self.capture_enabled.load(Ordering::Relaxed)
+    }
+
     /// Pushes `packet`, dropping the oldest queued frame if the bounded channel is full.
     pub fn try_send_latest(&self, packet: ViewportFramePacket) {
         match self.sender.try_send(packet) {
@@ -246,6 +267,7 @@ pub(crate) fn sync_viewport_transport(
     mut commands: Commands,
     mut config: ResMut<ViewportConfig>,
     mut state: ResMut<OffscreenRenderState>,
+    clear_color: Option<ResMut<ClearColor>>,
     mut images: Option<ResMut<Assets<Image>>>,
     mut close_requests: MessageReader<WindowCloseRequested>,
     mut editor_cameras: Query<(&mut RenderTarget, &mut Projection), EditorCameraTargetFilter>,
@@ -264,7 +286,16 @@ pub(crate) fn sync_viewport_transport(
         close_requests.clear();
     }
 
-    commands.insert_resource(ClearColor(config.clear_color));
+    match clear_color {
+        Some(mut existing) => {
+            if existing.0 != config.clear_color {
+                existing.0 = config.clear_color;
+            }
+        }
+        None => {
+            commands.insert_resource(ClearColor(config.clear_color));
+        }
+    }
 
     let (target_w, target_h) = clamp_viewport_dimensions(config.width, config.height);
     let desired_size = UVec2::new(target_w, target_h);
@@ -396,7 +427,10 @@ fn on_readback_complete(
     time: Res<Time>,
     channel: Res<ViewportFrameChannel>,
 ) {
-    if config.mode != ViewportMode::Offscreen || state.readback_entity != Some(event.entity) {
+    if !channel.is_capture_enabled()
+        || config.mode != ViewportMode::Offscreen
+        || state.readback_entity != Some(event.entity)
+    {
         return;
     }
 

@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -20,7 +22,7 @@ import {
   pickSaveSceneFile,
   restartEngineHost,
   startEngineHost,
-  subscribeEngineLogs,
+  subscribeEngineLogBatch,
   subscribeEngineStatus,
   subscribeNativeDialogOpen,
   subscribeOsFileDrop,
@@ -37,7 +39,6 @@ import type {
   BrpRegistrySchema,
   DecodedViewportFrame,
   EntityPresetKind,
-  FrameMetrics,
   GizmoStatePayload,
   HistoryStatePayload,
   PieStatePayload,
@@ -58,6 +59,7 @@ import {
 import {
   DEFAULT_LAYOUT_STATE,
   DockLayout,
+  estimateInitialViewportSize,
   loadSavedLayout,
   persistLayout,
   type BottomDockTab,
@@ -90,9 +92,6 @@ import {
 } from "./lib/vimMode";
 import { Toolbar } from "./components/Toolbar";
 import { ProjectHub } from "./components/ProjectHub";
-import { ProjectSettingsDialog } from "./components/ProjectSettingsDialog";
-import { BuildExportDialog } from "./components/BuildExportDialog";
-import { TilemapEditor } from "./components/TilemapEditor";
 import { rememberProject } from "./lib/recentProjects";
 import {
   canSwitchCameraDimension,
@@ -102,26 +101,78 @@ import {
 } from "./lib/projectMode";
 import { ViewportPanel } from "./components/ViewportPanel";
 import { ModelWorkspace } from "./components/ModelWorkspace";
-import { VisualScriptEditor, type VisualScriptTabState } from "./components/VisualScriptEditor";
-import { AudioGraphEditor, type AudioGraphTabState } from "./components/AudioGraphEditor";
-import { VfxEditor, type VfxTabState } from "./components/VfxEditor";
-import { isAudioGraphPath } from "./lib/audioGraph";
-import { ProfilerPanel } from "./components/ProfilerPanel";
-import { ExtensionPanel, InspectorWidgets } from "./components/ExtensionPanel";
+import type { VisualScriptTabState } from "./components/VisualScriptEditor";
+import type { AudioGraphTabState } from "./components/AudioGraphEditor";
+import type { VfxTabState } from "./components/VfxEditor";
+import { isAudioGraphPath } from "./lib/audioGraphMeta";
+import { InspectorWidgets } from "./lib/inspectorWidgetsContext";
 import { EMPTY_EXTENSIONS, isProjectQuery, type EditorExtensions } from "./lib/editorExtensions";
 import {
   formatBrushBanner,
+  isSameTerrainToolState,
   type TerrainToolStatePayload,
-} from "./lib/terrainFoliage";
+} from "./lib/terrainFoliageMeta";
+import { metricsStore } from "./lib/metricsStore";
 import { useModelTabs, type ModelTab } from "./lib/modelTabs";
 import { invoke } from "@tauri-apps/api/core";
 
-const DEFAULT_METRICS: FrameMetrics = {
-  fps: 0,
-  frame_time_ms: 0,
-  entity_count: 0,
-  scene_entity_count: 0,
-};
+const VisualScriptEditor = lazy(() =>
+  import("./components/VisualScriptEditor").then((m) => ({
+    default: m.VisualScriptEditor,
+  })),
+);
+const AudioGraphEditor = lazy(() =>
+  import("./components/AudioGraphEditor").then((m) => ({
+    default: m.AudioGraphEditor,
+  })),
+);
+const VfxEditor = lazy(() =>
+  import("./components/VfxEditor").then((m) => ({ default: m.VfxEditor })),
+);
+const TilemapEditor = lazy(() =>
+  import("./components/TilemapEditor").then((m) => ({
+    default: m.TilemapEditor,
+  })),
+);
+const ProjectSettingsDialog = lazy(() =>
+  import("./components/ProjectSettingsDialog").then((m) => ({
+    default: m.ProjectSettingsDialog,
+  })),
+);
+const BuildExportDialog = lazy(() =>
+  import("./components/BuildExportDialog").then((m) => ({
+    default: m.BuildExportDialog,
+  })),
+);
+const ProfilerPanel = lazy(() =>
+  import("./components/ProfilerPanel").then((m) => ({
+    default: m.ProfilerPanel,
+  })),
+);
+const ExtensionPanel = lazy(() =>
+  import("./components/ExtensionPanel").then((m) => ({
+    default: m.ExtensionPanel,
+  })),
+);
+
+const EMPTY_ASSETS: AssetRecord[] = [];
+const ASSETS_CHANGED_DEBOUNCE_MS = 120;
+const INITIAL_TREE_FALLBACK_MS = 750;
+const MUTATION_TREE_FALLBACK_MS = 180;
+
+function isSameHostStatus(a: EngineHostStatus, b: EngineHostStatus): boolean {
+  return (
+    a.state === b.state &&
+    a.project_dir === b.project_dir &&
+    a.project_name === b.project_name &&
+    a.brp_url === b.brp_url &&
+    a.ipc_url === b.ipc_url &&
+    a.brp_port === b.brp_port &&
+    a.ipc_port === b.ipc_port &&
+    a.pid === b.pid &&
+    a.last_error === b.last_error
+  );
+}
 
 const DEFAULT_VIEWPORT_STATE: ViewportStatePayload = {
   viewport_mode: "offscreen",
@@ -224,16 +275,22 @@ interface VfxTab {
 
 export function App() {
   const [samples, setSamples] = useState<ProjectSummary[]>([]);
+  const samplesRef = useRef<ProjectSummary[]>(samples);
+  samplesRef.current = samples;
   const [hubOpen, setHubOpen] = useState(isRunningInTauri);
   const [projectDialog, setProjectDialog] = useState<"settings" | "export" | "tilemap" | null>(null);
   const [tilemapUuid, setTilemapUuid] = useState<string | null>(null);
-  const [bootstrapping, setBootstrapping] = useState(isRunningInTauri);
+  const [samplesLoading, setSamplesLoading] = useState(isRunningInTauri);
   const [activeProject, setActiveProject] = useState<ProjectSummary | null>(null);
   const [welcomeProjectName, setWelcomeProjectName] = useState<string | null>(null);
   const [welcomeWorldMode, setWelcomeWorldMode] = useState<WorldMode | null>(null);
   const [hostStatus, setHostStatus] = useState<EngineHostStatus>(DEFAULT_ENGINE_STATUS);
   const [ipcState, setIpcState] = useState<IpcConnectionState>("disconnected");
+  const ipcStateRef = useRef<IpcConnectionState>(ipcState);
+  ipcStateRef.current = ipcState;
   const [layout, setLayout] = useState<DockLayoutState>(() => loadSavedLayout());
+  const layoutRef = useRef<DockLayoutState>(layout);
+  layoutRef.current = layout;
 
   const [registrySchema, setRegistrySchema] = useState<BrpRegistrySchema | null>(null);
   const [extensions, setExtensions] = useState(EMPTY_EXTENSIONS);
@@ -256,7 +313,6 @@ export function App() {
   const [pieBusy, setPieBusy] = useState(false);
   const [viewportFocusToken, setViewportFocusToken] = useState(0);
   const [inspectorRevision, setInspectorRevision] = useState(0);
-  const [metrics, setMetrics] = useState<FrameMetrics>(DEFAULT_METRICS);
   const [sceneName, setSceneName] = useState("Untitled Scene");
   const [scenePath, setScenePath] = useState<string | null>(null);
   const [sceneDirty, setSceneDirty] = useState(false);
@@ -271,6 +327,17 @@ export function App() {
   const [contentMenuOpen, setContentMenuOpen] = useState(false);
   const [inspectorMenuOpen, setInspectorMenuOpen] = useState(false);
   const [terrainToolState, setTerrainToolState] = useState<TerrainToolStatePayload | null>(null);
+
+  const setHostStatusDedup = useCallback((next: EngineHostStatus) => {
+    setHostStatus((prev) => (isSameHostStatus(prev, next) ? prev : next));
+  }, []);
+
+  const handleTerrainToolChange = useCallback(
+    (next: TerrainToolStatePayload | null) => {
+      setTerrainToolState((prev) => (isSameTerrainToolState(prev, next) ? prev : next));
+    },
+    [],
+  );
 
   // Modal Vim / keyboard-only workflow state.
   const [vimMode, setVimMode] = useState<VimMode>("normal");
@@ -340,36 +407,124 @@ export function App() {
     };
   }, []);
 
-  const appendLog = useCallback((entry: EngineLogMessage) => {
-    setLogs((prev) => [...prev.slice(-499), entry]);
+  const pendingLogsRef = useRef<EngineLogMessage[]>([]);
+  const logFlushRafRef = useRef<number | null>(null);
+
+  const flushPendingLogs = useCallback(() => {
+    logFlushRafRef.current = null;
+    if (pendingLogsRef.current.length === 0) {
+      return;
+    }
+    const batch = pendingLogsRef.current;
+    pendingLogsRef.current = [];
+    setLogs((prev) => {
+      const combined = [...prev, ...batch];
+      return combined.length > 500 ? combined.slice(-500) : combined;
+    });
   }, []);
 
-  function updateLayout(next: DockLayoutState) {
-    setLayout(next);
-    persistLayout(next);
-  }
+  const appendLogs = useCallback(
+    (entries: EngineLogMessage[]) => {
+      if (entries.length === 0) {
+        return;
+      }
+      if (logFlushRafRef.current !== null) {
+        window.cancelAnimationFrame(logFlushRafRef.current);
+        logFlushRafRef.current = null;
+      }
+      const combinedBatch =
+        pendingLogsRef.current.length > 0
+          ? [...pendingLogsRef.current, ...entries]
+          : entries;
+      pendingLogsRef.current = [];
+      setLogs((prev) => {
+        const combined = [...prev, ...combinedBatch];
+        return combined.length > 500 ? combined.slice(-500) : combined;
+      });
+    },
+    [],
+  );
+
+  const appendLog = useCallback(
+    (entry: EngineLogMessage) => {
+      pendingLogsRef.current.push(entry);
+      if (logFlushRafRef.current === null) {
+        logFlushRafRef.current = window.requestAnimationFrame(flushPendingLogs);
+      }
+    },
+    [flushPendingLogs],
+  );
+
+  useEffect(() => {
+    return () => {
+      if (logFlushRafRef.current !== null) {
+        window.cancelAnimationFrame(logFlushRafRef.current);
+        logFlushRafRef.current = null;
+      }
+      pendingLogsRef.current = [];
+    };
+  }, []);
+
+  const updateLayout = useCallback(
+    (next: DockLayoutState, options?: { transient?: boolean }) => {
+      setLayout(next);
+      if (!options?.transient) {
+        persistLayout(next);
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     let active = true;
     const unlisteners: Array<() => void> = [];
 
+    // Fetch sample projects independently so Recent Projects / Browse are immediately clickable.
+    void listSampleProjects()
+      .then((foundSamples) => {
+        if (!active) return;
+        setSamples(foundSamples);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setSamplesLoading(false);
+      });
+
     async function bootstrap() {
-      const [foundSamples, initialStatus, initialLogs] = await Promise.all([
-        listSampleProjects(),
-        getEngineStatus(),
-        getEngineLogs(),
-      ]);
+      const [initialStatus, initialLogs, unlistenStatus, unlistenLogs] =
+        await Promise.all([
+          getEngineStatus(),
+          getEngineLogs(),
+          subscribeEngineStatus((next) => {
+            if (active) {
+              setHostStatusDedup(next);
+            }
+          }),
+          subscribeEngineLogBatch((entries) => {
+            if (active) {
+              appendLogs(entries);
+            }
+          }),
+        ]);
 
       if (!active) {
+        unlistenStatus();
+        unlistenLogs();
         return;
       }
 
-      setSamples(foundSamples);
-      setHostStatus(initialStatus);
-      setLogs(initialLogs);
+      unlisteners.push(unlistenStatus, unlistenLogs);
+      setHostStatusDedup(initialStatus);
+      if (initialLogs.length > 0) {
+        setLogs(initialLogs.slice(-500));
+      }
+
+      if (initialStatus.state === "running") {
+        setHubOpen(false);
+      }
 
       if (initialStatus.project_dir) {
-        const matched = foundSamples.find(
+        const matched = samplesRef.current.find(
           (item) => item.root_dir === initialStatus.project_dir,
         );
         if (matched) {
@@ -385,31 +540,10 @@ export function App() {
           }
         }
       }
-
-      unlisteners.push(
-        await subscribeEngineStatus((next) => {
-          if (active) {
-            setHostStatus(next);
-          }
-        }),
-      );
-      unlisteners.push(
-        await subscribeEngineLogs((entry) => {
-          if (active) {
-            appendLog(entry);
-          }
-        }),
-      );
-
-      if (active && initialStatus.state === "running") {
-        setHubOpen(false);
-      }
     }
 
     void bootstrap().catch((err) => {
       if (active) setBannerError(err instanceof Error ? err.message : String(err));
-    }).finally(() => {
-      if (active) setBootstrapping(false);
     });
 
     return () => {
@@ -418,7 +552,7 @@ export function App() {
         unlisten();
       }
     };
-  }, [appendLog]);
+  }, [appendLogs, setHostStatusDedup]);
 
   const effectiveBrpUrl = useMemo(() => {
     if (hostStatus.state === "running" && hostStatus.brp_url) {
@@ -440,9 +574,16 @@ export function App() {
     return null;
   }, [hostStatus.state, hostStatus.ipc_url]);
 
+  const brpSessionKey = effectiveBrpUrl
+    ? `${effectiveBrpUrl}:${hostStatus.pid ?? "dev"}`
+    : null;
+
   const brpClient = useMemo(
-    () => (effectiveBrpUrl ? new BrpClient(effectiveBrpUrl) : null),
-    [effectiveBrpUrl],
+    () =>
+      effectiveBrpUrl && brpSessionKey
+        ? new BrpClient(effectiveBrpUrl, brpSessionKey)
+        : null,
+    [effectiveBrpUrl, brpSessionKey],
   );
 
   const ipcClient = useMemo(
@@ -450,9 +591,175 @@ export function App() {
     [effectiveIpcUrl],
   );
 
+  // Refs for deduplicating asset list fetches & hierarchy fallback fetches across WS + BRP.
+  const hierarchyVersionRef = useRef(0);
+  const hierarchyReceivedForClientRef = useRef(false);
+  const pieReceivedForClientRef = useRef(false);
+  const treeFallbackTimerRef = useRef<number | null>(null);
+  const treeFetchInFlightRef = useRef<Promise<void> | null>(null);
+
+  const assetsFetchInFlightRef = useRef<Promise<AssetRegistrySnapshot | null> | null>(null);
+  const assetsLoadedForClientRef = useRef(false);
+  const assetsInitialHelloHandledRef = useRef(false);
+  const assetsFetchedRevRef = useRef(-1);
+  const assetsPendingRevRef = useRef<number | null>(null);
+  const assetsDebounceTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    hierarchyReceivedForClientRef.current = false;
+    pieReceivedForClientRef.current = false;
+    assetsLoadedForClientRef.current = false;
+    assetsInitialHelloHandledRef.current = false;
+    assetsFetchedRevRef.current = -1;
+    assetsPendingRevRef.current = null;
+    if (assetsDebounceTimerRef.current !== null) {
+      window.clearTimeout(assetsDebounceTimerRef.current);
+      assetsDebounceTimerRef.current = null;
+    }
+    if (treeFallbackTimerRef.current !== null) {
+      window.clearTimeout(treeFallbackTimerRef.current);
+      treeFallbackTimerRef.current = null;
+    }
+  }, [brpClient]);
+
+  useEffect(() => {
+    return () => {
+      if (assetsDebounceTimerRef.current !== null) {
+        window.clearTimeout(assetsDebounceTimerRef.current);
+        assetsDebounceTimerRef.current = null;
+      }
+      if (treeFallbackTimerRef.current !== null) {
+        window.clearTimeout(treeFallbackTimerRef.current);
+        treeFallbackTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const applyAssetSnapshot = useCallback((snapshot: AssetRegistrySnapshot) => {
+    assetsLoadedForClientRef.current = true;
+    setAssetSnapshot(snapshot);
+  }, []);
+
+  const refreshAssets = useCallback(
+    async (targetRevision?: number): Promise<void> => {
+      if (!brpClient) {
+        return;
+      }
+      if (
+        targetRevision !== undefined &&
+        targetRevision <= assetsFetchedRevRef.current &&
+        assetsLoadedForClientRef.current
+      ) {
+        return;
+      }
+      if (assetsFetchInFlightRef.current) {
+        const nextPending =
+          targetRevision !== undefined
+            ? Math.max(assetsPendingRevRef.current ?? -1, targetRevision)
+            : Math.max(assetsPendingRevRef.current ?? -1, assetsFetchedRevRef.current + 1);
+        assetsPendingRevRef.current = nextPending;
+        await assetsFetchInFlightRef.current;
+        return;
+      }
+
+      const clientAtStart = brpClient;
+      const requestedRev = targetRevision;
+      let task: Promise<AssetRegistrySnapshot | null> | null = null;
+      task = (async (): Promise<AssetRegistrySnapshot | null> => {
+        try {
+          const snap = await clientAtStart.listAssets();
+          if (brpClient !== clientAtStart) {
+            return null;
+          }
+          assetsLoadedForClientRef.current = true;
+          if (requestedRev !== undefined) {
+            assetsFetchedRevRef.current = Math.max(
+              assetsFetchedRevRef.current,
+              requestedRev,
+            );
+          }
+          setAssetSnapshot(snap);
+          return snap;
+        } catch {
+          // Ignored; next IPC welcome or reconnect syncs state.
+          return null;
+        } finally {
+          if (assetsFetchInFlightRef.current === task) {
+            assetsFetchInFlightRef.current = null;
+          }
+          const pending = assetsPendingRevRef.current;
+          assetsPendingRevRef.current = null;
+          if (
+            pending !== null &&
+            pending > assetsFetchedRevRef.current &&
+            brpClient === clientAtStart
+          ) {
+            void refreshAssets(pending);
+          }
+        }
+      })();
+      assetsFetchInFlightRef.current = task;
+      await task;
+    },
+    [brpClient],
+  );
+
+  const fetchWorldTreeSingleFlight = useCallback(async () => {
+    if (!brpClient) {
+      return;
+    }
+    if (treeFetchInFlightRef.current) {
+      await treeFetchInFlightRef.current;
+      return;
+    }
+    const clientAtStart = brpClient;
+    let task: Promise<void> | null = null;
+    task = (async () => {
+      try {
+        const tree = await clientAtStart.getWorldTree();
+        if (brpClient === clientAtStart) {
+          hierarchyReceivedForClientRef.current = true;
+          hierarchyVersionRef.current += 1;
+          setHierarchy(tree.roots);
+          setSceneName(tree.scene_name);
+          setScenePath(tree.scene_path);
+        }
+      } catch {
+        // Hierarchy snapshot over WS will sync on next tick.
+      } finally {
+        if (treeFetchInFlightRef.current === task) {
+          treeFetchInFlightRef.current = null;
+        }
+      }
+    })();
+    treeFetchInFlightRef.current = task;
+    await task;
+  }, [brpClient]);
+
+  const syncWorldTreeAfterMutation = useCallback(() => {
+    if (!brpClient) {
+      return;
+    }
+    if (ipcStateRef.current !== "connected") {
+      void fetchWorldTreeSingleFlight();
+      return;
+    }
+    const versionAtMutation = hierarchyVersionRef.current;
+    if (treeFallbackTimerRef.current !== null) {
+      window.clearTimeout(treeFallbackTimerRef.current);
+    }
+    treeFallbackTimerRef.current = window.setTimeout(() => {
+      treeFallbackTimerRef.current = null;
+      if (hierarchyVersionRef.current === versionAtMutation) {
+        void fetchWorldTreeSingleFlight();
+      }
+    }, MUTATION_TREE_FALLBACK_MS);
+  }, [brpClient, fetchWorldTreeSingleFlight]);
+
   useEffect(() => {
     if (hostStatus.state === "stopped" || hostStatus.state === "crashed") {
       setPieState(DEFAULT_PIE_STATE);
+      metricsStore.reset();
     }
   }, [hostStatus.state]);
 
@@ -460,6 +767,7 @@ export function App() {
     if (!ipcClient) {
       setIpcState("disconnected");
       setPieState(DEFAULT_PIE_STATE);
+      metricsStore.reset();
       return;
     }
 
@@ -468,6 +776,7 @@ export function App() {
         setIpcState(nextState);
         if (nextState === "disconnected") {
           setPieState(DEFAULT_PIE_STATE);
+          metricsStore.reset();
         }
       }),
       ipcClient.onWelcome((welcome) => {
@@ -482,12 +791,17 @@ export function App() {
           camera_mode: welcome.camera_mode,
         }));
       }),
-      ipcClient.onHierarchy(setHierarchy),
+      ipcClient.onHierarchy((roots) => {
+        hierarchyReceivedForClientRef.current = true;
+        hierarchyVersionRef.current += 1;
+        setHierarchy(roots);
+      }),
       ipcClient.onSelection(setSelection),
       ipcClient.onViewportState(setViewportState),
       ipcClient.onGizmoState(setGizmoState),
       ipcClient.onHistoryState(setHistoryState),
       ipcClient.onPieState((next) => {
+        pieReceivedForClientRef.current = true;
         const wasActive = pieActiveRef.current;
         const nextActive = next.state !== "editing";
         if (wasActive && !nextActive) {
@@ -500,7 +814,9 @@ export function App() {
         markSceneDirtyIfEditing();
         setInspectorRevision((rev) => rev + 1);
       }),
-      ipcClient.onMetrics(setMetrics),
+      ipcClient.onMetrics((next) => {
+        metricsStore.setMetrics(next);
+      }),
       ipcClient.onLog((entry) => {
         appendLog({
           timestamp_ms: Date.now(),
@@ -535,41 +851,27 @@ export function App() {
     };
   }, [ipcClient, appendLog, markSceneDirtyIfEditing]);
 
+  // Start BRP bootstrap as soon as `brpClient` exists (un-gated from WS `ipcState`).
+  // Decouple heavy `getRegistrySchema()` from fast endpoints (`listPrefabs`, `listAssets`, `physics.debug`),
+  // and omit redundant `getWorldTree` / `getPieState` since WS Hello already pushes both.
   useEffect(() => {
-    if (!brpClient || ipcState !== "connected") {
+    if (!brpClient) {
       return;
     }
 
     let cancelled = false;
-    async function syncSchemaAndTree() {
-      if (!brpClient) {
-        return;
-      }
-      try {
-        const [schema, tree, prefabList, assetsSnap, debugState, currentPie] =
-          await Promise.all([
-            brpClient.getRegistrySchema(),
-            brpClient.getWorldTree(),
-            brpClient.listPrefabs(),
-            brpClient.listAssets(),
-            brpClient
-              .call<{ enabled: boolean }>("engine.physics.debug")
-              .catch(() => ({ enabled: false })),
-            brpClient.getPieState().catch(() => DEFAULT_PIE_STATE),
-          ]);
-        if (cancelled) {
-          return;
-        }
-        setRegistrySchema(schema);
-        setHierarchy(tree.roots);
-        setPrefabs(prefabList.prefabs);
-        setAssetSnapshot(assetsSnap);
-        setPhysicsDebug(debugState.enabled);
-        setPieState(currentPie);
-        setSceneName(tree.scene_name);
-        setScenePath(tree.scene_path);
-      } catch (err) {
+    const controller = new AbortController();
+
+    // 1. Heavy schema fetch runs independently so it never head-of-line blocks prefabs/assets.
+    void brpClient
+      .getRegistrySchema({ signal: controller.signal })
+      .then((schema) => {
         if (!cancelled) {
+          setRegistrySchema(schema);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled && !(err instanceof Error && err.name === "AbortError")) {
           appendLog({
             timestamp_ms: Date.now(),
             level: "warn",
@@ -577,26 +879,76 @@ export function App() {
             message: err instanceof Error ? err.message : String(err),
           });
         }
-      }
-    }
+      });
 
-    void syncSchemaAndTree();
+    // 2. Fast metadata calls populate UI immediately in parallel.
+    void brpClient
+      .listPrefabs()
+      .then((prefabList) => {
+        if (!cancelled) {
+          setPrefabs(prefabList.prefabs);
+        }
+      })
+      .catch(() => {});
+
+    void refreshAssets();
+
+    void brpClient
+      .call<{ enabled: boolean }>("engine.physics.debug", undefined, controller.signal)
+      .then((debugState) => {
+        if (!cancelled) {
+          setPhysicsDebug(debugState.enabled);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setPhysicsDebug(false);
+        }
+      });
+
+    // 3. Fallback for hierarchy / PIE state only if WS Hello didn't deliver them.
+    const fallbackTimer = window.setTimeout(() => {
+      if (cancelled) return;
+      if (!hierarchyReceivedForClientRef.current) {
+        void fetchWorldTreeSingleFlight();
+      }
+      if (!pieReceivedForClientRef.current) {
+        void brpClient
+          .getPieState()
+          .then((currentPie) => {
+            if (!cancelled && !pieReceivedForClientRef.current) {
+              pieReceivedForClientRef.current = true;
+              setPieState(currentPie);
+            }
+          })
+          .catch(() => {});
+      }
+    }, INITIAL_TREE_FALLBACK_MS);
 
     return () => {
       cancelled = true;
+      controller.abort();
+      window.clearTimeout(fallbackTimer);
     };
-  }, [brpClient, ipcState, appendLog]);
+  }, [brpClient, appendLog, refreshAssets, fetchWorldTreeSingleFlight]);
 
   useEffect(() => {
     let active = true;
     setExtensions(EMPTY_EXTENSIONS);
-    if (brpClient && ipcState === "connected") {
-      void brpClient.call<EditorExtensions>("engine.extensions.list").then(result => {
-        if (active && result?.tabs && result?.inspectors) setExtensions(result);
-      }).catch(() => { /* Older hosts have no project contributions. */ });
+    if (brpClient) {
+      void brpClient
+        .call<EditorExtensions>("engine.extensions.list")
+        .then((result) => {
+          if (active && result?.tabs && result?.inspectors) setExtensions(result);
+        })
+        .catch(() => {
+          /* Older hosts have no project contributions. */
+        });
     }
-    return () => { active = false; };
-  }, [brpClient, ipcState, hostStatus.pid]);
+    return () => {
+      active = false;
+    };
+  }, [brpClient]);
 
   // Poll PIE telemetry lightly while Playing so elapsed time and fixed step counts stay live.
   useEffect(() => {
@@ -629,18 +981,6 @@ export function App() {
     };
   }, [brpClient, ipcState, pieState.state]);
 
-  const refreshAssets = useCallback(async () => {
-    if (!brpClient) {
-      return;
-    }
-    try {
-      const snap = await brpClient.listAssets();
-      setAssetSnapshot(snap);
-    } catch {
-      // Ignored; next IPC welcome or reconnect syncs state.
-    }
-  }, [brpClient]);
-
   const createModel = useCallback(
     async (path: string) => {
       if (!brpClient || !hostStatus.project_dir) {
@@ -648,7 +988,7 @@ export function App() {
       }
       await invoke("create_model", { path, project: hostStatus.project_dir });
       const snapshot = await brpClient.rescanAssets();
-      setAssetSnapshot(snapshot);
+      applyAssetSnapshot(snapshot);
       const asset = snapshot.assets.find((a) => a.relative_path === path);
       if (!asset) {
         throw new Error(`Created ${path}, but it has not been indexed yet`);
@@ -1054,7 +1394,7 @@ export function App() {
       }
       try {
         const snapshot = await brpClient.rescanAssets();
-        setAssetSnapshot(snapshot);
+        applyAssetSnapshot(snapshot);
         appendLog({
           timestamp_ms: Date.now(),
           level: "info",
@@ -1072,15 +1412,39 @@ export function App() {
         });
       }
     },
-    [brpClient, appendLog],
+    [brpClient, applyAssetSnapshot, appendLog],
   );
 
+  // Coalesce rapid `AssetsChanged` IPC events (120ms debounce + revision & single-flight guards)
+  // and skip duplicate initial `hello` refreshes when BRP bootstrap already fetched or is fetching.
   useEffect(() => {
     if (!ipcClient || !brpClient) {
       return;
     }
-    return ipcClient.onAssetsChanged(() => {
-      void refreshAssets();
+    return ipcClient.onAssetsChanged((revision) => {
+      if (!assetsInitialHelloHandledRef.current) {
+        assetsInitialHelloHandledRef.current = true;
+        if (assetsFetchInFlightRef.current !== null || assetsLoadedForClientRef.current) {
+          assetsFetchedRevRef.current = Math.max(assetsFetchedRevRef.current, revision);
+          return;
+        }
+      }
+      if (revision <= assetsFetchedRevRef.current && assetsLoadedForClientRef.current) {
+        return;
+      }
+      assetsPendingRevRef.current = Math.max(
+        assetsPendingRevRef.current ?? -1,
+        revision,
+      );
+      if (assetsDebounceTimerRef.current !== null) {
+        window.clearTimeout(assetsDebounceTimerRef.current);
+      }
+      assetsDebounceTimerRef.current = window.setTimeout(() => {
+        assetsDebounceTimerRef.current = null;
+        const targetRev = assetsPendingRevRef.current ?? revision;
+        assetsPendingRevRef.current = null;
+        void refreshAssets(targetRev);
+      }, ASSETS_CHANGED_DEBOUNCE_MS);
     });
   }, [ipcClient, brpClient, refreshAssets]);
 
@@ -1144,9 +1508,8 @@ export function App() {
           vy ?? viewportState.height * 0.5,
         );
         markSceneDirtyIfEditing();
-        const tree = await brpClient.getWorldTree();
-        setHierarchy(tree.roots);
         setSelection([res.guid]);
+        syncWorldTreeAfterMutation();
       } catch (err) {
         setBannerError(err instanceof Error ? err.message : String(err));
       }
@@ -1157,6 +1520,7 @@ export function App() {
       viewportState.height,
       models.setActive,
       markSceneDirtyIfEditing,
+      syncWorldTreeAfterMutation,
     ],
   );
 
@@ -1222,10 +1586,7 @@ export function App() {
       const next = await brpClient.pieStep({ steps: 1 });
       setPieState(next);
       setViewportFocusToken((n) => n + 1);
-      const tree = await brpClient.getWorldTree().catch(() => null);
-      if (tree) {
-        setHierarchy(tree.roots);
-      }
+      syncWorldTreeAfterMutation();
       setInspectorRevision((rev) => rev + 1);
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : String(err));
@@ -1233,7 +1594,7 @@ export function App() {
       pieBusyRef.current = false;
       setPieBusy(false);
     }
-  }, [brpClient, models.setActive]);
+  }, [brpClient, models.setActive, syncWorldTreeAfterMutation]);
 
   const handlePieStop = useCallback(async () => {
     if (!brpClient || pieBusyRef.current) {
@@ -1248,13 +1609,8 @@ export function App() {
       suppressDirtyUntilRef.current = performance.now() + 500;
       pieActiveRef.current = next.state !== "editing";
       setPieState(next);
-      const [tree, history] = await Promise.all([
-        brpClient.getWorldTree().catch(() => null),
-        brpClient.getHistoryState().catch(() => null),
-      ]);
-      if (tree) {
-        setHierarchy(tree.roots);
-      }
+      syncWorldTreeAfterMutation();
+      const history = await brpClient.getHistoryState().catch(() => null);
       if (history) {
         setHistoryState(history);
       }
@@ -1265,64 +1621,125 @@ export function App() {
       pieBusyRef.current = false;
       setPieBusy(false);
     }
-  }, [brpClient]);
+  }, [brpClient, syncWorldTreeAfterMutation]);
 
-  const handleStartForProject = useCallback(async (projectDir: string) => {
-    if (hostStatus.state === "running" && projectDir === hostStatus.project_dir) {
+  const handleStartForProject = useCallback(
+    async (projectDir: string, knownSummary?: ProjectSummary) => {
+      if (hostStatus.state === "running" && projectDir === hostStatus.project_dir) {
+        setHubOpen(false);
+        return;
+      }
+      if (models.tabs.length && projectDir !== hostStatus.project_dir) {
+        setBannerError("Save or close the model tabs before switching projects.");
+        return;
+      }
+      if (scriptTabs.some((t) => t.dirty) && projectDir !== hostStatus.project_dir) {
+        setBannerError("Save or close unsaved visual script tabs before switching projects.");
+        return;
+      }
+      if (audioGraphTabs.some((t) => t.dirty) && projectDir !== hostStatus.project_dir) {
+        setBannerError("Save or close unsaved audio graph tabs before switching projects.");
+        return;
+      }
+      if (vfxTabs.some((t) => t.dirty) && projectDir !== hostStatus.project_dir) {
+        setBannerError("Save or close unsaved VFX tabs before switching projects.");
+        return;
+      }
+      if (hostStatus.state === "running" && sceneDirty) {
+        setBannerError("Save the current scene before switching projects.");
+        return;
+      }
+
+      const cachedSummary =
+        knownSummary ??
+        samplesRef.current.find(
+          (item) => item.root_dir === projectDir && Array.isArray(item.scenes),
+        );
+      const estimatedViewport = estimateInitialViewportSize(
+        layoutRef.current,
+        window.innerWidth,
+        window.innerHeight,
+      );
+
+      setBusy(true);
+      setBannerError(null);
       setHubOpen(false);
-      return;
-    }
-    if (models.tabs.length && projectDir !== hostStatus.project_dir) {
-      setBannerError("Save or close the model tabs before switching projects.");
-      return;
-    }
-    if (scriptTabs.some((t) => t.dirty) && projectDir !== hostStatus.project_dir) {
-      setBannerError("Save or close unsaved visual script tabs before switching projects.");
-      return;
-    }
-    if (audioGraphTabs.some((t) => t.dirty) && projectDir !== hostStatus.project_dir) {
-      setBannerError("Save or close unsaved audio graph tabs before switching projects.");
-      return;
-    }
-    if (vfxTabs.some((t) => t.dirty) && projectDir !== hostStatus.project_dir) {
-      setBannerError("Save or close unsaved VFX tabs before switching projects.");
-      return;
-    }
-    if (hostStatus.state === "running" && sceneDirty) {
-      setBannerError("Save the current scene before switching projects.");
-      return;
-    }
-    setBusy(true);
-    setBannerError(null);
-    try {
-      const loaded = await loadProjectMetadata(projectDir);
-      if (brpClient && pieActiveRef.current) await brpClient.pieStop();
-      setPieState(DEFAULT_PIE_STATE);
-      setScriptTabs([]);
-      setActiveScriptTabId(null);
-      setAudioGraphTabs([]);
-      setActiveAudioGraphTabId(null);
-      setVfxTabs([]);
-      setActiveVfxTabId(null);
-      setSelection([]);
-      setHierarchy([]);
-      setAssetSnapshot(null);
-      setActiveAssetFolder("");
-      setRegistrySchema(null);
-      setPhysicsDebug(false);
-      const next = await startEngineHost(loaded.root_dir);
-      setActiveProject(loaded);
-      setWelcomeProjectName(loaded.name);
-      setWelcomeWorldMode(normalizeWorldMode(loaded.default_mode));
-      setHostStatus(next);
-      rememberProject(loaded);
-      setHubOpen(false);
-    } catch (err) {
-      setBannerError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  }, [models.tabs.length, scriptTabs, audioGraphTabs, vfxTabs, hostStatus.project_dir, hostStatus.state, sceneDirty, brpClient]);
+      setViewportState((prev) => ({
+        ...prev,
+        width: estimatedViewport.width,
+        height: estimatedViewport.height,
+      }));
+      setHostStatusDedup({
+        ...DEFAULT_ENGINE_STATUS,
+        state: "starting",
+        project_dir: cachedSummary?.root_dir ?? projectDir,
+        project_name: cachedSummary?.name ?? null,
+      });
+      if (cachedSummary) {
+        setActiveProject(cachedSummary);
+        setWelcomeProjectName(cachedSummary.name);
+        setWelcomeWorldMode(normalizeWorldMode(cachedSummary.default_mode));
+      }
+
+      try {
+        let loaded = cachedSummary;
+        if (!loaded) {
+          try {
+            loaded = await loadProjectMetadata(projectDir);
+          } catch (metaErr) {
+            setHostStatusDedup(DEFAULT_ENGINE_STATUS);
+            setHubOpen(true);
+            throw metaErr;
+          }
+        }
+        if (brpClient && pieActiveRef.current) await brpClient.pieStop();
+        metricsStore.reset();
+        setPieState(DEFAULT_PIE_STATE);
+        setScriptTabs([]);
+        setActiveScriptTabId(null);
+        setAudioGraphTabs([]);
+        setActiveAudioGraphTabId(null);
+        setVfxTabs([]);
+        setActiveVfxTabId(null);
+        setSelection([]);
+        setHierarchy([]);
+        setAssetSnapshot(null);
+        setActiveAssetFolder("");
+        setRegistrySchema(null);
+        setPhysicsDebug(false);
+        setActiveProject(loaded);
+        setWelcomeProjectName(loaded.name);
+        setWelcomeWorldMode(normalizeWorldMode(loaded.default_mode));
+        setHostStatusDedup({
+          ...DEFAULT_ENGINE_STATUS,
+          state: "starting",
+          project_dir: loaded.root_dir,
+          project_name: loaded.name,
+        });
+        rememberProject(loaded);
+        const next = await startEngineHost(loaded.root_dir, {
+          viewportWidth: estimatedViewport.width,
+          viewportHeight: estimatedViewport.height,
+        });
+        setHostStatusDedup(next);
+      } catch (err) {
+        setBannerError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [
+      models.tabs.length,
+      scriptTabs,
+      audioGraphTabs,
+      vfxTabs,
+      hostStatus.project_dir,
+      hostStatus.state,
+      sceneDirty,
+      brpClient,
+      setHostStatusDedup,
+    ],
+  );
 
   const handleNewScene = useCallback(
     async (name: string, worldMode: WorldMode) => {
@@ -1344,15 +1761,14 @@ export function App() {
         setSceneName(res.name);
         setScenePath(res.path);
         setSceneDirty(false);
-        const tree = await brpClient.getWorldTree();
-        setHierarchy(tree.roots);
+        syncWorldTreeAfterMutation();
       } catch (err) {
         setBannerError(err instanceof Error ? err.message : String(err));
       } finally {
         setBusy(false);
       }
     },
-    [brpClient, models.setActive],
+    [brpClient, models.setActive, syncWorldTreeAfterMutation],
   );
 
   const handleOpenScene = useCallback(
@@ -1380,15 +1796,14 @@ export function App() {
         setSceneName(res.name);
         setScenePath(res.path);
         setSceneDirty(false);
-        const tree = await brpClient.getWorldTree();
-        setHierarchy(tree.roots);
+        syncWorldTreeAfterMutation();
       } catch (err) {
         setBannerError(err instanceof Error ? err.message : String(err));
       } finally {
         setBusy(false);
       }
     },
-    [brpClient, activeProject?.scenes_dir, models.setActive],
+    [brpClient, activeProject?.scenes_dir, models.setActive, syncWorldTreeAfterMutation],
   );
 
   const handleSaveSceneAs = useCallback(async () => {
@@ -1509,13 +1924,12 @@ export function App() {
           node.visible ? "Hide Entity" : "Show Entity",
         );
         markSceneDirtyIfEditing();
-        const tree = await brpClient.getWorldTree();
-        setHierarchy(tree.roots);
+        syncWorldTreeAfterMutation();
       } catch (err) {
         setBannerError(err instanceof Error ? err.message : String(err));
       }
     },
-    [brpClient, markSceneDirtyIfEditing],
+    [brpClient, markSceneDirtyIfEditing, syncWorldTreeAfterMutation],
   );
 
   const handleSpawnPreset = useCallback(
@@ -1537,13 +1951,12 @@ export function App() {
         setSelection([res.guid]);
         ipcClient?.selectEntities([res.guid]);
         markSceneDirtyIfEditing();
-        const tree = await brpClient.getWorldTree();
-        setHierarchy(tree.roots);
+        syncWorldTreeAfterMutation();
       } catch (err) {
         setBannerError(err instanceof Error ? err.message : String(err));
       }
     },
-    [brpClient, ipcClient, markSceneDirtyIfEditing],
+    [brpClient, ipcClient, markSceneDirtyIfEditing, syncWorldTreeAfterMutation],
   );
 
   const handleRenameEntity = useCallback(
@@ -1561,13 +1974,12 @@ export function App() {
           "Rename Entity",
         );
         markSceneDirtyIfEditing();
-        const tree = await brpClient.getWorldTree();
-        setHierarchy(tree.roots);
+        syncWorldTreeAfterMutation();
       } catch (err) {
         setBannerError(err instanceof Error ? err.message : String(err));
       }
     },
-    [brpClient, markSceneDirtyIfEditing],
+    [brpClient, markSceneDirtyIfEditing, syncWorldTreeAfterMutation],
   );
 
   const handleDeleteEntity = useCallback(
@@ -1583,13 +1995,12 @@ export function App() {
         setSelection(nextSelection);
         ipcClient?.selectEntities(nextSelection);
         markSceneDirtyIfEditing();
-        const tree = await brpClient.getWorldTree();
-        setHierarchy(tree.roots);
+        syncWorldTreeAfterMutation();
       } catch (err) {
         setBannerError(err instanceof Error ? err.message : String(err));
       }
     },
-    [brpClient, ipcClient, selection, markSceneDirtyIfEditing],
+    [brpClient, ipcClient, selection, markSceneDirtyIfEditing, syncWorldTreeAfterMutation],
   );
 
   const handleReparentEntity = useCallback(
@@ -1601,13 +2012,12 @@ export function App() {
       try {
         await brpClient.reparentEntity(guid, parentGuid);
         markSceneDirtyIfEditing();
-        const tree = await brpClient.getWorldTree();
-        setHierarchy(tree.roots);
+        syncWorldTreeAfterMutation();
       } catch (err) {
         setBannerError(err instanceof Error ? err.message : String(err));
       }
     },
-    [brpClient, markSceneDirtyIfEditing],
+    [brpClient, markSceneDirtyIfEditing, syncWorldTreeAfterMutation],
   );
 
   const handleUndo = useCallback(async () => {
@@ -1620,14 +2030,13 @@ export function App() {
       setHistoryState(res.state);
       if (res.applied) {
         markSceneDirtyIfEditing();
-        const tree = await brpClient.getWorldTree();
-        setHierarchy(tree.roots);
+        syncWorldTreeAfterMutation();
         setInspectorRevision((rev) => rev + 1);
       }
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : String(err));
     }
-  }, [brpClient, markSceneDirtyIfEditing]);
+  }, [brpClient, markSceneDirtyIfEditing, syncWorldTreeAfterMutation]);
 
   const handleRedo = useCallback(async () => {
     if (!brpClient || pieActiveRef.current) {
@@ -1639,14 +2048,13 @@ export function App() {
       setHistoryState(res.state);
       if (res.applied) {
         markSceneDirtyIfEditing();
-        const tree = await brpClient.getWorldTree();
-        setHierarchy(tree.roots);
+        syncWorldTreeAfterMutation();
         setInspectorRevision((rev) => rev + 1);
       }
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : String(err));
     }
-  }, [brpClient, markSceneDirtyIfEditing]);
+  }, [brpClient, markSceneDirtyIfEditing, syncWorldTreeAfterMutation]);
 
   const handleSaveAsPrefab = useCallback(
     async (node: SceneTreeNode) => {
@@ -1676,18 +2084,15 @@ export function App() {
           name: node.name,
         });
         markSceneDirtyIfEditing();
-        const [tree, prefabList] = await Promise.all([
-          brpClient.getWorldTree(),
-          brpClient.listPrefabs(),
-        ]);
-        setHierarchy(tree.roots);
+        syncWorldTreeAfterMutation();
+        const prefabList = await brpClient.listPrefabs();
         setPrefabs(prefabList.prefabs);
         setInspectorRevision((rev) => rev + 1);
       } catch (err) {
         setBannerError(err instanceof Error ? err.message : String(err));
       }
     },
-    [brpClient, activeProject, markSceneDirtyIfEditing],
+    [brpClient, activeProject, markSceneDirtyIfEditing, syncWorldTreeAfterMutation],
   );
 
   const handleSpawnPrefab = useCallback(
@@ -1704,13 +2109,12 @@ export function App() {
         setSelection([res.guid]);
         ipcClient?.selectEntities([res.guid]);
         markSceneDirtyIfEditing();
-        const tree = await brpClient.getWorldTree();
-        setHierarchy(tree.roots);
+        syncWorldTreeAfterMutation();
       } catch (err) {
         setBannerError(err instanceof Error ? err.message : String(err));
       }
     },
-    [brpClient, ipcClient, markSceneDirtyIfEditing],
+    [brpClient, ipcClient, markSceneDirtyIfEditing, syncWorldTreeAfterMutation],
   );
 
   const handleBrowseSpawnPrefab = useCallback(
@@ -1738,18 +2142,15 @@ export function App() {
       try {
         await brpClient.applyPrefab(node.guid);
         markSceneDirtyIfEditing();
-        const [tree, prefabList] = await Promise.all([
-          brpClient.getWorldTree(),
-          brpClient.listPrefabs(),
-        ]);
-        setHierarchy(tree.roots);
+        syncWorldTreeAfterMutation();
+        const prefabList = await brpClient.listPrefabs();
         setPrefabs(prefabList.prefabs);
         setInspectorRevision((rev) => rev + 1);
       } catch (err) {
         setBannerError(err instanceof Error ? err.message : String(err));
       }
     },
-    [brpClient, markSceneDirtyIfEditing],
+    [brpClient, markSceneDirtyIfEditing, syncWorldTreeAfterMutation],
   );
 
   const handleRevertPrefab = useCallback(
@@ -1761,14 +2162,13 @@ export function App() {
       try {
         await brpClient.revertPrefab(node.guid, null);
         markSceneDirtyIfEditing();
-        const tree = await brpClient.getWorldTree();
-        setHierarchy(tree.roots);
+        syncWorldTreeAfterMutation();
         setInspectorRevision((rev) => rev + 1);
       } catch (err) {
         setBannerError(err instanceof Error ? err.message : String(err));
       }
     },
-    [brpClient, markSceneDirtyIfEditing],
+    [brpClient, markSceneDirtyIfEditing, syncWorldTreeAfterMutation],
   );
 
   const handleRevertPrefabComponent = useCallback(
@@ -1780,14 +2180,13 @@ export function App() {
       try {
         await brpClient.revertPrefab(node.guid, typePath);
         markSceneDirtyIfEditing();
-        const tree = await brpClient.getWorldTree();
-        setHierarchy(tree.roots);
+        syncWorldTreeAfterMutation();
         setInspectorRevision((rev) => rev + 1);
       } catch (err) {
         setBannerError(err instanceof Error ? err.message : String(err));
       }
     },
-    [brpClient, markSceneDirtyIfEditing],
+    [brpClient, markSceneDirtyIfEditing, syncWorldTreeAfterMutation],
   );
 
   const handleRestartHost = useCallback(async () => {
@@ -1796,16 +2195,17 @@ export function App() {
     if (brpClient && pieActiveRef.current) {
       await brpClient.pieStop().catch(() => {});
     }
+    metricsStore.reset();
     setPieState(DEFAULT_PIE_STATE);
     try {
       const next = await restartEngineHost();
-      setHostStatus(next);
+      setHostStatusDedup(next);
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
-  }, [brpClient]);
+  }, [brpClient, setHostStatusDedup]);
 
   const flashVimStatus = useCallback((message: string) => {
     setVimStatusMessage(message);
@@ -3041,19 +3441,31 @@ export function App() {
   );
 
   const handleComponentChanged = useCallback(
-    async (refreshTree: boolean) => {
+    (refreshTree: boolean) => {
       markSceneDirtyIfEditing();
       if (refreshTree && brpClient) {
-        try {
-          const tree = await brpClient.getWorldTree();
-          setHierarchy(tree.roots);
-        } catch {
-          // Hierarchy snapshot over WS will sync on next tick.
-        }
+        syncWorldTreeAfterMutation();
       }
     },
-    [brpClient, markSceneDirtyIfEditing],
+    [brpClient, markSceneDirtyIfEditing, syncWorldTreeAfterMutation],
   );
+
+  // Pause offscreen viewport GPU readback & WS frame streaming whenever the viewport tab is hidden.
+  const viewportVisible =
+    !hubOpen &&
+    !(models.active && models.tabs.some((t) => t.token === models.active)) &&
+    !(activeScriptTabId && scriptTabs.some((t) => t.id === activeScriptTabId)) &&
+    !(activeAudioGraphTabId && audioGraphTabs.some((t) => t.id === activeAudioGraphTabId)) &&
+    !(activeVfxTabId && vfxTabs.some((t) => t.id === activeVfxTabId));
+
+  useEffect(() => {
+    if (!ipcClient) {
+      return;
+    }
+    ipcClient.setViewportPaused(!viewportVisible);
+  }, [ipcClient, ipcState, viewportVisible]);
+
+  const resolvedAssets = assetSnapshot?.assets ?? EMPTY_ASSETS;
 
   const openModelIds = useMemo(
     () => models.tabs.map((t) => t.uuid),
@@ -3076,13 +3488,239 @@ export function App() {
   const openVfxPaths = useMemo(() => vfxTabs.map((t) => t.vfxPath), [vfxTabs]);
 
   const imageAssets = useMemo(
-    () => (assetSnapshot?.assets ?? []).filter((a) => a.kind === "image"),
-    [assetSnapshot],
+    () => resolvedAssets.filter((a) => a.kind === "image"),
+    [resolvedAssets],
+  );
+
+  const projectTabs = useMemo(
+    () =>
+      Object.keys(extensions.tabs)
+        .filter(isProjectQuery)
+        .map((id) => ({ id, title: extensions.tabs[id].title })),
+    [extensions.tabs],
+  );
+
+  // Stabilized callbacks so React.memo panels do not re-render on unrelated App state changes.
+  const focusOutliner = useCallback(() => setActivePanel("outliner"), []);
+  const focusViewport = useCallback(() => setActivePanel("viewport"), []);
+  const focusContent = useCallback(() => setActivePanel("content"), []);
+  const focusInspector = useCallback(() => setActivePanel("inspector"), []);
+
+  const collapseLeft = useCallback(() => {
+    updateLayout({ ...layoutRef.current, leftCollapsed: true });
+  }, [updateLayout]);
+  const collapseRight = useCallback(() => {
+    updateLayout({ ...layoutRef.current, rightCollapsed: true });
+  }, [updateLayout]);
+  const collapseBottom = useCallback(() => {
+    updateLayout({ ...layoutRef.current, bottomCollapsed: true });
+  }, [updateLayout]);
+  const handleResetLayout = useCallback(() => {
+    updateLayout(DEFAULT_LAYOUT_STATE);
+  }, [updateLayout]);
+
+  const handleBrowseProject = useCallback(() => {
+    setBannerError(null);
+    setHubOpen(true);
+  }, []);
+  const handleOpenSettingsDialog = useCallback(() => setProjectDialog("settings"), []);
+  const handleOpenExportDialog = useCallback(() => setProjectDialog("export"), []);
+  const handleCloseProjectDialog = useCallback(() => setProjectDialog(null), []);
+  const handleBackFromHub = useCallback(() => setHubOpen(false), []);
+
+  const handleNewSceneAction = useCallback(
+    (name: string, worldMode: WorldMode) => {
+      void handleNewScene(name, worldMode);
+    },
+    [handleNewScene],
+  );
+  const handleOpenSceneAction = useCallback(
+    (path?: string) => {
+      void handleOpenScene(path);
+    },
+    [handleOpenScene],
+  );
+  const handleSaveSceneAction = useCallback(() => {
+    void handleSaveScene();
+  }, [handleSaveScene]);
+  const handleSaveSceneAsAction = useCallback(() => {
+    void handleSaveSceneAs();
+  }, [handleSaveSceneAs]);
+  const handleUndoAction = useCallback(() => {
+    void handleUndo();
+  }, [handleUndo]);
+  const handleRedoAction = useCallback(() => {
+    void handleRedo();
+  }, [handleRedo]);
+  const handlePiePlayAction = useCallback(() => {
+    void handlePiePlay();
+  }, [handlePiePlay]);
+  const handlePiePauseAction = useCallback(() => {
+    void handlePiePause();
+  }, [handlePiePause]);
+  const handlePieStepAction = useCallback(() => {
+    void handlePieStep();
+  }, [handlePieStep]);
+  const handlePieStopAction = useCallback(() => {
+    void handlePieStop();
+  }, [handlePieStop]);
+  const handleStartActiveHost = useCallback(() => {
+    if (activeProject) {
+      void handleStartForProject(activeProject.root_dir, activeProject);
+    }
+  }, [activeProject, handleStartForProject]);
+  const handleRestartHostAction = useCallback(() => {
+    void handleRestartHost();
+  }, [handleRestartHost]);
+
+  const handleToggleVisibilityAction = useCallback(
+    (node: SceneTreeNode) => {
+      void handleToggleVisibility(node);
+    },
+    [handleToggleVisibility],
+  );
+  const handleSpawnPresetAction = useCallback(
+    (preset: EntityPresetKind, parentGuid: string | null) => {
+      void handleSpawnPreset(preset, parentGuid);
+    },
+    [handleSpawnPreset],
+  );
+  const handleSpawnPrefabAction = useCallback(
+    (path: string, parentGuid: string | null) => {
+      void handleSpawnPrefab(path, parentGuid);
+    },
+    [handleSpawnPrefab],
+  );
+  const handleBrowseSpawnPrefabAction = useCallback(
+    (parentGuid: string | null) => {
+      void handleBrowseSpawnPrefab(parentGuid);
+    },
+    [handleBrowseSpawnPrefab],
+  );
+  const handleRequestCreateObjectFromOutliner = useCallback(
+    (kind: CreatableObjectKind) => {
+      openCreateObjectDialog(kind);
+    },
+    [openCreateObjectDialog],
+  );
+  const handleRequestCreateObjectFromBrowser = useCallback(
+    (kind: CreatableObjectKind, folder: string) => {
+      openCreateObjectDialog(kind, folder);
+    },
+    [openCreateObjectDialog],
+  );
+  const handleOpenNewTilemap = useCallback(() => {
+    setTilemapUuid(null);
+    setProjectDialog("tilemap");
+  }, []);
+  const handleEditTilemapByUuid = useCallback((uuid: string | null) => {
+    setTilemapUuid(uuid);
+    setProjectDialog("tilemap");
+  }, []);
+  const handleFocusCameraAction = useCallback(
+    (guid: string) => {
+      void handleFocusCamera(guid);
+    },
+    [handleFocusCamera],
+  );
+  const handleRenameEntityAction = useCallback(
+    (node: SceneTreeNode, newName: string) => {
+      void handleRenameEntity(node, newName);
+    },
+    [handleRenameEntity],
+  );
+  const handleDeleteEntityAction = useCallback(
+    (node: SceneTreeNode) => {
+      void handleDeleteEntity(node);
+    },
+    [handleDeleteEntity],
+  );
+  const handleReparentEntityAction = useCallback(
+    (guid: string, parentGuid: string | null) => {
+      void handleReparentEntity(guid, parentGuid);
+    },
+    [handleReparentEntity],
+  );
+  const handleExitTerrainBrush = useCallback(() => {
+    setTerrainToolState(null);
+    void brpClient?.terrainToolState({ target: "off", target_entity: null }).catch(() => {});
+  }, [brpClient]);
+  const handleRightButtonChange = useCallback((down: boolean) => {
+    viewportRmbDownRef.current = down;
+  }, []);
+  const handleViewportTogglePhysicsDebug = useCallback(
+    (enabled: boolean) => {
+      void handleTogglePhysicsDebug(enabled).catch((err) =>
+        setBannerError(err instanceof Error ? err.message : String(err)),
+      );
+    },
+    [handleTogglePhysicsDebug],
+  );
+  const handleDropAssetInViewport = useCallback(
+    (asset: AssetRecord, vx: number, vy: number) => {
+      void handleSpawnAssetInViewport(asset, vx, vy);
+    },
+    [handleSpawnAssetInViewport],
+  );
+  const handleSpawnAssetAtCenter = useCallback(
+    (asset: AssetRecord) => {
+      void handleSpawnAssetInViewport(asset);
+    },
+    [handleSpawnAssetInViewport],
+  );
+  const handleClearLogs = useCallback(() => {
+    pendingLogsRef.current = [];
+    if (logFlushRafRef.current !== null) {
+      window.cancelAnimationFrame(logFlushRafRef.current);
+      logFlushRafRef.current = null;
+    }
+    setLogs([]);
+    void clearEngineLogs();
+  }, []);
+  const handleSaveAsPrefabAction = useCallback(
+    (node: SceneTreeNode) => {
+      void handleSaveAsPrefab(node);
+    },
+    [handleSaveAsPrefab],
+  );
+  const handleApplyPrefabAction = useCallback(
+    (node: SceneTreeNode) => {
+      void handleApplyPrefab(node);
+    },
+    [handleApplyPrefab],
+  );
+  const handleRevertPrefabAction = useCallback(
+    (node: SceneTreeNode) => {
+      void handleRevertPrefab(node);
+    },
+    [handleRevertPrefab],
+  );
+  const handleRevertPrefabComponentAction = useCallback(
+    (node: SceneTreeNode, typePath: string) => {
+      void handleRevertPrefabComponent(node, typePath);
+    },
+    [handleRevertPrefabComponent],
+  );
+  const handleAssetsMutatedAction = useCallback(() => {
+    void refreshAssets();
+  }, [refreshAssets]);
+
+  const terrainBrushBanner = useMemo(
+    () => (pieActive ? null : formatBrushBanner(terrainToolState)),
+    [pieActive, terrainToolState],
   );
 
   if (hubOpen) {
-    return <ProjectHub samples={samples} busy={busy || bootstrapping} error={bannerError}
-      onOpen={handleStartForProject} onBack={activeProject ? () => setHubOpen(false) : undefined} />;
+    return (
+      <ProjectHub
+        samples={samples}
+        samplesLoading={samplesLoading}
+        busy={busy}
+        error={bannerError}
+        onOpen={handleStartForProject}
+        onBack={activeProject ? handleBackFromHub : undefined}
+      />
+    );
   }
 
   return (
@@ -3103,51 +3741,83 @@ export function App() {
         historyState={historyState}
         pieState={pieState}
         pieBusy={pieBusy}
-        metrics={metrics}
         busy={busy}
-        onBrowseProject={() => { setBannerError(null); setHubOpen(true); }}
-        onProjectSettings={() => setProjectDialog("settings")}
-        onBuildExport={() => setProjectDialog("export")}
-        onNewScene={(name, worldMode) => void handleNewScene(name, worldMode)}
-        onOpenScene={(path) => void handleOpenScene(path)}
-        onSaveScene={() => void handleSaveScene()}
-        onSaveSceneAs={() => void handleSaveSceneAs()}
-        onUndo={() => void handleUndo()}
-        onRedo={() => void handleRedo()}
-        onPiePlay={() => void handlePiePlay()}
-        onPiePause={() => void handlePiePause()}
-        onPieStep={() => void handlePieStep()}
-        onPieStop={() => void handlePieStop()}
+        onBrowseProject={handleBrowseProject}
+        onProjectSettings={handleOpenSettingsDialog}
+        onBuildExport={handleOpenExportDialog}
+        onNewScene={handleNewSceneAction}
+        onOpenScene={handleOpenSceneAction}
+        onSaveScene={handleSaveSceneAction}
+        onSaveSceneAs={handleSaveSceneAsAction}
+        onUndo={handleUndoAction}
+        onRedo={handleRedoAction}
+        onPiePlay={handlePiePlayAction}
+        onPiePause={handlePiePauseAction}
+        onPieStep={handlePieStepAction}
+        onPieStop={handlePieStopAction}
         onSetCameraMode={handleSetCameraMode}
         onTogglePhysicsDebug={handleTogglePhysicsDebug}
         onOpenAudioGraphEditor={brpClient ? handleOpenDefaultAudioGraph : undefined}
-        onStartHost={() =>
-          activeProject && void handleStartForProject(activeProject.root_dir)
-        }
-        onRestartHost={() => void handleRestartHost()}
-        onResetLayout={() => updateLayout(DEFAULT_LAYOUT_STATE)}
+        onStartHost={handleStartActiveHost}
+        onRestartHost={handleRestartHostAction}
+        onResetLayout={handleResetLayout}
       />
 
-      {projectDialog === "tilemap" && brpClient && <TilemapEditor key={`${hostStatus.pid}:${tilemapUuid}`} uuid={tilemapUuid}
-        client={brpClient} assets={assetSnapshot?.assets ?? []} folder={activeAssetFolder} close={() => setProjectDialog(null)} />}
-      {projectDialog === "export" && activeProject && <BuildExportDialog key={activeProject.root_dir} project={activeProject}
-        sceneDirty={sceneDirty} onClose={() => setProjectDialog(null)} />}
-      {projectDialog === "settings" && activeProject && <ProjectSettingsDialog key={activeProject.root_dir} project={activeProject}
-        mappings={(assetSnapshot?.assets ?? []).map((a) => a.relative_path).filter((p) => p.endsWith(".input.ron"))}
-        onClose={() => setProjectDialog(null)} onSaved={({ default_mode, startup_scene }) => {
-          const updated = { ...activeProject, default_mode, startup_scene };
-          setActiveProject(updated);
-          setSamples((prev) => prev.map((p) => p.root_dir === updated.root_dir ? updated : p));
-          if (default_mode === "2d" && viewportState.camera_mode !== "2d") {
-            ipcClient?.setCameraMode("2d");
-            setViewportState((prev) => ({ ...prev, camera_mode: "2d" }));
-          } else if (default_mode === "3d" && viewportState.camera_mode !== "3d") {
-            ipcClient?.setCameraMode("3d");
-            setViewportState((prev) => ({ ...prev, camera_mode: "3d" }));
-          }
-          setProjectDialog(null);
-          appendLog({ timestamp_ms: Date.now(), level: "info", target: "project", message: "Saved project settings for the next launch." });
-        }} />}
+      {projectDialog === "tilemap" && brpClient && (
+        <Suspense fallback={null}>
+          <TilemapEditor
+            key={`${hostStatus.pid}:${tilemapUuid}`}
+            uuid={tilemapUuid}
+            client={brpClient}
+            assets={resolvedAssets}
+            folder={activeAssetFolder}
+            close={handleCloseProjectDialog}
+          />
+        </Suspense>
+      )}
+      {projectDialog === "export" && activeProject && (
+        <Suspense fallback={null}>
+          <BuildExportDialog
+            key={activeProject.root_dir}
+            project={activeProject}
+            sceneDirty={sceneDirty}
+            onClose={handleCloseProjectDialog}
+          />
+        </Suspense>
+      )}
+      {projectDialog === "settings" && activeProject && (
+        <Suspense fallback={null}>
+          <ProjectSettingsDialog
+            key={activeProject.root_dir}
+            project={activeProject}
+            mappings={resolvedAssets
+              .map((a) => a.relative_path)
+              .filter((p) => p.endsWith(".input.ron"))}
+            onClose={handleCloseProjectDialog}
+            onSaved={({ default_mode, startup_scene }) => {
+              const updated = { ...activeProject, default_mode, startup_scene };
+              setActiveProject(updated);
+              setSamples((prev) =>
+                prev.map((p) => (p.root_dir === updated.root_dir ? updated : p)),
+              );
+              if (default_mode === "2d" && viewportState.camera_mode !== "2d") {
+                ipcClient?.setCameraMode("2d");
+                setViewportState((prev) => ({ ...prev, camera_mode: "2d" }));
+              } else if (default_mode === "3d" && viewportState.camera_mode !== "3d") {
+                ipcClient?.setCameraMode("3d");
+                setViewportState((prev) => ({ ...prev, camera_mode: "3d" }));
+              }
+              setProjectDialog(null);
+              appendLog({
+                timestamp_ms: Date.now(),
+                level: "info",
+                target: "project",
+                message: "Saved project settings for the next launch.",
+              });
+            }}
+          />
+        </Suspense>
+      )}
 
       {bannerError && (
         <div className="error-strip">
@@ -3174,34 +3844,21 @@ export function App() {
             connected={ipcState === "connected" || brpClient !== null}
             pieActive={pieActive}
             vimPanelFocused={activePanel === "outliner"}
-            onFocusPanel={() => setActivePanel("outliner")}
+            onFocusPanel={focusOutliner}
             onSelect={handleSelectEntities}
-            onToggleVisibility={(node) => void handleToggleVisibility(node)}
-            onSpawnPreset={(preset, parentGuid) =>
-              void handleSpawnPreset(preset, parentGuid)
-            }
-            onSpawnPrefab={(path, parentGuid) =>
-              void handleSpawnPrefab(path, parentGuid)
-            }
-            onBrowseSpawnPrefab={(parentGuid) =>
-              void handleBrowseSpawnPrefab(parentGuid)
-            }
-            onRequestCreateObject={(kind) => openCreateObjectDialog(kind)}
+            onToggleVisibility={handleToggleVisibilityAction}
+            onSpawnPreset={handleSpawnPresetAction}
+            onSpawnPrefab={handleSpawnPrefabAction}
+            onBrowseSpawnPrefab={handleBrowseSpawnPrefabAction}
+            onRequestCreateObject={handleRequestCreateObjectFromOutliner}
             onRequestCreateTilemap={
-              brpClient && !pieActive
-                ? () => {
-                    setTilemapUuid(null);
-                    setProjectDialog("tilemap");
-                  }
-                : undefined
+              brpClient && !pieActive ? handleOpenNewTilemap : undefined
             }
-            onFocusEntity={(guid) => void handleFocusCamera(guid)}
-            onRename={(node, newName) => void handleRenameEntity(node, newName)}
-            onDelete={(node) => void handleDeleteEntity(node)}
-            onReparent={(guid, parentGuid) =>
-              void handleReparentEntity(guid, parentGuid)
-            }
-            onCollapse={() => updateLayout({ ...layout, leftCollapsed: true })}
+            onFocusEntity={handleFocusCameraAction}
+            onRename={handleRenameEntityAction}
+            onDelete={handleDeleteEntityAction}
+            onReparent={handleReparentEntityAction}
+            onCollapse={collapseLeft}
             onMenuOpenChange={setOutlinerMenuOpen}
           />
         }
@@ -3227,69 +3884,95 @@ export function App() {
             closeVfxTab={handleCloseVfxTab}
             onModelSaved={handleModelSaved}
             scriptContent={scriptTabs.map((tab) => (
-              <VisualScriptEditor
+              <Suspense
                 key={tab.id}
-                active={tab.id === activeScriptTabId}
-                occluded={
-                  nativeDialogOpen ||
-                  projectDialog !== null ||
-                  createObjectRequest !== null ||
-                  vimCommandOpen ||
-                  vimHelpOpen
+                fallback={
+                  tab.id === activeScriptTabId ? (
+                    <div className="empty-state">Loading Visual Script Editor…</div>
+                  ) : null
                 }
-                brpClient={brpClient}
-                initialScriptPath={tab.initialScriptPath}
-                initialAssetUuid={tab.initialAssetUuid}
-                isNewScript={tab.isNew}
-                pieActive={pieActive}
-                assets={assetSnapshot?.assets ?? []}
-                onStateChange={(state) => handleScriptTabStateChange(tab.id, state)}
-                onSaved={(res, meta) => handleVisualScriptSaved(tab.id, res, meta)}
-                onClose={() => handleCloseScriptTab(tab.id)}
-              />
+              >
+                <VisualScriptEditor
+                  active={tab.id === activeScriptTabId}
+                  occluded={
+                    nativeDialogOpen ||
+                    projectDialog !== null ||
+                    createObjectRequest !== null ||
+                    vimCommandOpen ||
+                    vimHelpOpen
+                  }
+                  brpClient={brpClient}
+                  initialScriptPath={tab.initialScriptPath}
+                  initialAssetUuid={tab.initialAssetUuid}
+                  isNewScript={tab.isNew}
+                  pieActive={pieActive}
+                  assets={resolvedAssets}
+                  onStateChange={(state) => handleScriptTabStateChange(tab.id, state)}
+                  onSaved={(res, meta) => handleVisualScriptSaved(tab.id, res, meta)}
+                  onClose={() => handleCloseScriptTab(tab.id)}
+                />
+              </Suspense>
             ))}
             audioGraphContent={audioGraphTabs.map((tab) => (
-              <AudioGraphEditor
+              <Suspense
                 key={tab.id}
-                active={tab.id === activeAudioGraphTabId}
-                occluded={
-                  nativeDialogOpen ||
-                  projectDialog !== null ||
-                  createObjectRequest !== null ||
-                  vimCommandOpen ||
-                  vimHelpOpen
+                fallback={
+                  tab.id === activeAudioGraphTabId ? (
+                    <div className="empty-state">Loading Audio Graph Editor…</div>
+                  ) : null
                 }
-                brpClient={brpClient}
-                initialGraphPath={tab.initialGraphPath}
-                isNewGraph={tab.isNew}
-                pieActive={pieActive}
-                assets={assetSnapshot?.assets ?? []}
-                onStateChange={(state) => handleAudioGraphTabStateChange(tab.id, state)}
-                onSaved={(res) => handleAudioGraphSaved(tab.id, res)}
-                onClose={() => handleCloseAudioGraphTab(tab.id)}
-              />
+              >
+                <AudioGraphEditor
+                  active={tab.id === activeAudioGraphTabId}
+                  occluded={
+                    nativeDialogOpen ||
+                    projectDialog !== null ||
+                    createObjectRequest !== null ||
+                    vimCommandOpen ||
+                    vimHelpOpen
+                  }
+                  brpClient={brpClient}
+                  initialGraphPath={tab.initialGraphPath}
+                  isNewGraph={tab.isNew}
+                  pieActive={pieActive}
+                  assets={resolvedAssets}
+                  onStateChange={(state) => handleAudioGraphTabStateChange(tab.id, state)}
+                  onSaved={(res) => handleAudioGraphSaved(tab.id, res)}
+                  onClose={() => handleCloseAudioGraphTab(tab.id)}
+                />
+              </Suspense>
             ))}
             vfxContent={vfxTabs.map((tab) => (
-              <VfxEditor
+              <Suspense
                 key={tab.id}
-                active={tab.id === activeVfxTabId}
-                occluded={
-                  nativeDialogOpen ||
-                  projectDialog !== null ||
-                  createObjectRequest !== null ||
-                  vimCommandOpen ||
-                  vimHelpOpen
+                fallback={
+                  tab.id === activeVfxTabId ? (
+                    <div className="empty-state">Loading VFX Editor…</div>
+                  ) : null
                 }
-                path={tab.vfxPath}
-                brpClient={brpClient}
-                imageAssets={imageAssets}
-                onStateChange={(state) => handleVfxTabStateChange(tab.id, state)}
-                onSaved={(res) => void handleVfxSaved(tab.id, res)}
-              />
+              >
+                <VfxEditor
+                  active={tab.id === activeVfxTabId}
+                  occluded={
+                    nativeDialogOpen ||
+                    projectDialog !== null ||
+                    createObjectRequest !== null ||
+                    vimCommandOpen ||
+                    vimHelpOpen
+                  }
+                  path={tab.vfxPath}
+                  brpClient={brpClient}
+                  imageAssets={imageAssets}
+                  onStateChange={(state) => handleVfxTabStateChange(tab.id, state)}
+                  onSaved={(res) => void handleVfxSaved(tab.id, res)}
+                />
+              </Suspense>
             ))}
           >
             <ViewportPanel
               sceneName={sceneName}
+              projectName={projectDisplayName}
+              hostState={hostStatus.state}
               brpClient={brpClient}
               viewportMode={viewportState.viewport_mode}
               cameraMode={viewportState.camera_mode}
@@ -3300,45 +3983,48 @@ export function App() {
               pieState={pieState}
               focusRequestToken={viewportFocusToken}
               physicsDebug={physicsDebug}
-              assets={assetSnapshot?.assets ?? []}
+              assets={resolvedAssets}
               vimFlyMode={vimMode === "fly"}
               vimPanelFocused={activePanel === "viewport"}
-              terrainBrushBanner={pieActive ? null : formatBrushBanner(terrainToolState)}
-              onExitTerrainBrush={() => {
-                setTerrainToolState(null);
-                void brpClient?.terrainToolState({ target: "off", target_entity: null }).catch(() => {});
-              }}
-              onFocusPanel={() => setActivePanel("viewport")}
-              onRightButtonChange={(down) => {
-                viewportRmbDownRef.current = down;
-              }}
+              terrainBrushBanner={terrainBrushBanner}
+              onExitTerrainBrush={handleExitTerrainBrush}
+              onFocusPanel={focusViewport}
+              onRightButtonChange={handleRightButtonChange}
               subscribeFrames={subscribeFrames}
               onViewportInput={handleViewportInput}
               onToggleViewportMode={handleToggleViewportMode}
-              onTogglePhysicsDebug={(enabled) =>
-                void handleTogglePhysicsDebug(enabled).catch((err) =>
-                  setBannerError(err instanceof Error ? err.message : String(err)),
-                )
-              }
+              onTogglePhysicsDebug={handleViewportTogglePhysicsDebug}
               onChangeGizmoState={handleChangeGizmoState}
-              onDropAsset={(asset, vx, vy) =>
-                void handleSpawnAssetInViewport(asset, vx, vy)
-              }
+              onDropAsset={handleDropAssetInViewport}
             />
           </ModelWorkspace>
         }
         activeBottomTab={isProjectQuery(activeBottomTab) && !extensions.tabs[activeBottomTab] ? "content" : activeBottomTab}
-        projectTabs={Object.keys(extensions.tabs).filter(isProjectQuery).map(id => ({ id, title: extensions.tabs[id].title }))}
-        projectPanel={isProjectQuery(activeBottomTab) && extensions.tabs[activeBottomTab] && brpClient ?
-          <ExtensionPanel key={`${hostStatus.pid}:${activeBottomTab}`} client={brpClient} method={activeBottomTab} tab={extensions.tabs[activeBottomTab]} /> : null}
-        bottomProfiler={<ProfilerPanel key={hostStatus.pid ?? "offline"} client={brpClient} />}
+        projectTabs={projectTabs}
+        projectPanel={
+          isProjectQuery(activeBottomTab) && extensions.tabs[activeBottomTab] && brpClient ? (
+            <Suspense fallback={<div className="empty-state">Loading Extension Panel…</div>}>
+              <ExtensionPanel
+                key={`${hostStatus.pid}:${activeBottomTab}`}
+                client={brpClient}
+                method={activeBottomTab}
+                tab={extensions.tabs[activeBottomTab]}
+              />
+            </Suspense>
+          ) : null
+        }
+        bottomProfiler={
+          <Suspense fallback={<div className="empty-state">Loading Profiler…</div>}>
+            <ProfilerPanel key={hostStatus.pid ?? "offline"} client={brpClient} />
+          </Suspense>
+        }
         onChangeBottomTab={setActiveBottomTab}
         consoleBadgeCount={consoleAlertCount}
         bottomContentBrowser={
           <ContentBrowserPanel
             ref={contentBrowserRef}
-            onEditTilemap={brpClient && !pieActive ? uuid => { setTilemapUuid(uuid); setProjectDialog("tilemap"); } : undefined}
-            onRequestCreateObject={(kind, folder) => openCreateObjectDialog(kind, folder)}
+            onEditTilemap={brpClient && !pieActive ? handleEditTilemapByUuid : undefined}
+            onRequestCreateObject={handleRequestCreateObjectFromBrowser}
             canCreateModel={isRunningInTauri() && Boolean(hostStatus.project_dir)}
             canCreateVfx={Boolean(brpClient)}
             canCreateAudioGraph={Boolean(brpClient)}
@@ -3357,23 +4043,19 @@ export function App() {
             brpClient={brpClient}
             onImportPaths={handleImportAssetPaths}
             onRefreshAssets={refreshAssets}
-            onOpenScenePath={(path) => void handleOpenScene(path)}
-            onSpawnAssetAtCenter={(asset) =>
-              void handleSpawnAssetInViewport(asset)
-            }
+            onApplyAssetSnapshot={applyAssetSnapshot}
+            onOpenScenePath={handleOpenSceneAction}
+            onSpawnAssetAtCenter={handleSpawnAssetAtCenter}
             vimPanelFocused={activePanel === "content"}
-            onFocusPanel={() => setActivePanel("content")}
+            onFocusPanel={focusContent}
             onMenuOpenChange={setContentMenuOpen}
           />
         }
         bottomConsole={
           <ConsolePanel
             logs={logs}
-            onClear={() => {
-              setLogs([]);
-              void clearEngineLogs();
-            }}
-            onCollapse={() => updateLayout({ ...layout, bottomCollapsed: true })}
+            onClear={handleClearLogs}
+            onCollapse={collapseBottom}
           />
         }
         right={
@@ -3385,28 +4067,24 @@ export function App() {
             selectedCount={selection.length}
             brpClient={brpClient}
             registrySchema={registrySchema}
-            assets={assetSnapshot?.assets ?? []}
+            assets={resolvedAssets}
             sceneEntities={sceneEntities}
             inspectorRevision={inspectorRevision}
             pieState={pieState.state}
-            onComponentChanged={(refreshTree) =>
-              void handleComponentChanged(refreshTree)
-            }
-            onDeleteEntity={(node) => void handleDeleteEntity(node)}
-            onSaveAsPrefab={(node) => void handleSaveAsPrefab(node)}
-            onApplyPrefab={(node) => void handleApplyPrefab(node)}
-            onRevertPrefab={(node) => void handleRevertPrefab(node)}
-            onRevertPrefabComponent={(node, typePath) =>
-              void handleRevertPrefabComponent(node, typePath)
-            }
+            onComponentChanged={handleComponentChanged}
+            onDeleteEntity={handleDeleteEntityAction}
+            onSaveAsPrefab={handleSaveAsPrefabAction}
+            onApplyPrefab={handleApplyPrefabAction}
+            onRevertPrefab={handleRevertPrefabAction}
+            onRevertPrefabComponent={handleRevertPrefabComponentAction}
             onEditVisualScript={brpClient ? handleEditVisualScriptUuid : undefined}
             onEditAudioGraph={brpClient ? handleEditAudioGraphPath : undefined}
             onEditVfx={brpClient ? handleEditVfxPath : undefined}
-            onTerrainToolChange={setTerrainToolState}
-            onAssetsMutated={() => void refreshAssets()}
-            onCollapse={() => updateLayout({ ...layout, rightCollapsed: true })}
+            onTerrainToolChange={handleTerrainToolChange}
+            onAssetsMutated={handleAssetsMutatedAction}
+            onCollapse={collapseRight}
             vimPanelFocused={activePanel === "inspector"}
-            onFocusPanel={() => setActivePanel("inspector")}
+            onFocusPanel={focusInspector}
             onMenuOpenChange={setInspectorMenuOpen}
           />
           </InspectorWidgets.Provider>

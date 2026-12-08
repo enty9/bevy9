@@ -28,5 +28,6 @@ tempfile = "3"
 walkdir.workspace = true
 
 [dev-dependencies]
+engine_net.workspace = true
 engine_protocol.workspace = true
 engine_vfx.workspace = true

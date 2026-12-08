@@ -17,6 +17,7 @@ dynamic_linking = ["bevy/dynamic_linking"]
 engine_navigation.workspace = true
 engine_world.workspace = true
 engine_terrain.workspace = true
+engine_net.workspace = true
 engine_assets = { workspace = true }
 engine_input = { workspace = true }
 engine_physics = { workspace = true }
@@ -43,13 +44,8 @@ bevy = { workspace = true, features = [
   "sprite_picking",
   "bevy_remote",
   "bevy_settings",
-  "bevy_camera_controller",
-  "free_camera",
-  "pan_camera",
-  "pan_orbit_camera",
   "file_watcher",
   "asset_processor",
-  "reflect_functions",
 ] }
 
 [dev-dependencies]

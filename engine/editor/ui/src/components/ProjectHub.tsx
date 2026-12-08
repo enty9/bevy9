@@ -5,13 +5,21 @@ import type { WorldMode } from "../protocol/types";
 
 interface Props {
   samples: ProjectSummary[];
+  samplesLoading?: boolean;
   busy: boolean;
   error: string | null;
-  onOpen: (dir: string) => Promise<void>;
+  onOpen: (dir: string, summary?: ProjectSummary) => Promise<void>;
   onBack?: () => void;
 }
 
-export function ProjectHub({ samples, busy, error, onOpen, onBack }: Props) {
+export function ProjectHub({
+  samples,
+  samplesLoading = false,
+  busy,
+  error,
+  onOpen,
+  onBack,
+}: Props) {
   const [recent, setRecent] = useState(readRecentProjects);
   const [name, setName] = useState("");
   const [template, setTemplate] = useState<WorldMode>("3d");
@@ -37,7 +45,7 @@ export function ProjectHub({ samples, busy, error, onOpen, onBack }: Props) {
     const project = await createProjectFromTemplate(parent, name.trim(), template);
     // The files exist even if host startup fails; allow retry from Recent.
     setRecent(rememberProject(project));
-    await onOpen(project.root_dir);
+    await onOpen(project.root_dir, project);
   }
 
   return (
@@ -75,10 +83,14 @@ export function ProjectHub({ samples, busy, error, onOpen, onBack }: Props) {
               onClick={() => setRecent(forgetProject(p.root_dir))}>×</button>
           </div>)}
         </section>
-        {samples.length > 0 && <section>
+        {(samples.length > 0 || samplesLoading) && <section>
           <h2>Sample projects</h2>
-          <div className="hub-samples">{samples.map((p) => <button key={p.root_dir} disabled={disabled}
-            onClick={() => void run(() => onOpen(p.root_dir))}>{p.name}</button>)}</div>
+          {samples.length > 0 ? (
+            <div className="hub-samples">{samples.map((p) => <button key={p.root_dir} disabled={disabled}
+              onClick={() => void run(() => onOpen(p.root_dir, p))}>{p.name}</button>)}</div>
+          ) : (
+            <p className="muted" role="status">Loading sample projects…</p>
+          )}
         </section>}
         {busy && <p role="status">Loading project…</p>}
       </div>

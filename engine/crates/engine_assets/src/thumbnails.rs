@@ -1,11 +1,12 @@
 //! Asynchronous background 128×128 PNG thumbnail generator and disk/memory cache.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     io::Cursor,
     path::{Path, PathBuf},
     thread,
+    time::{Duration, Instant},
 };
 
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine};
@@ -29,12 +30,15 @@ use crate::{
 /// Edge dimension (width & height in pixels) of generated Content Browser PNG thumbnails.
 pub const THUMBNAIL_SIZE: u32 = 128;
 
+const DIRTY_COALESCE_INTERVAL: Duration = Duration::from_millis(150);
+
 #[derive(Debug, Clone)]
 struct ThumbnailJob {
     uuid: AssetUuid,
     abs_path: PathBuf,
     kind: AssetKind,
     source_hash: String,
+    file_name: String,
     png_path: PathBuf,
     shared_registry: Option<SharedAssetRegistry>,
 }
@@ -43,7 +47,8 @@ struct ThumbnailJob {
 struct ThumbnailReady {
     uuid: AssetUuid,
     source_hash: String,
-    png_bytes: Vec<u8>,
+    file_name: String,
+    data_url: String,
 }
 
 /// ECS resource managing background PNG thumbnail generation under `.cache/ddc/thumbnails`.
@@ -54,22 +59,41 @@ pub struct ThumbnailService {
     ready_rx: Receiver<ThumbnailReady>,
     requested_hashes: HashMap<AssetUuid, String>,
     cached_data_urls: HashMap<AssetUuid, (String, String)>,
+    existing_disk_files: HashSet<String>,
     shared_registry: Option<SharedAssetRegistry>,
+    last_seen_revision: Option<u64>,
+    in_flight_jobs: usize,
+    queued_jobs: u64,
+    last_dirty_notify: Option<Instant>,
+    has_unnotified_ready: bool,
+    pending_disk_ready_notify: bool,
 }
 
 impl ThumbnailService {
-    /// Starts a background thumbnail worker saving cached PNGs under `thumbnails_dir`.
+    /// Starts a background thumbnail worker pool saving cached PNGs under `thumbnails_dir`.
     #[must_use]
     pub fn new(thumbnails_dir: PathBuf, shared_registry: Option<SharedAssetRegistry>) -> Self {
         let _ = fs::create_dir_all(&thumbnails_dir);
+        let existing_disk_files = scan_existing_thumbnail_files(&thumbnails_dir);
         let (job_tx, job_rx) = unbounded::<ThumbnailJob>();
         let (ready_tx, ready_rx) = unbounded::<ThumbnailReady>();
 
-        if let Err(err) = thread::Builder::new()
-            .name("engine-thumbnails".to_owned())
-            .spawn(move || run_thumbnail_worker(job_rx, ready_tx))
-        {
-            tracing::warn!(error = %err, "failed to spawn background thumbnail worker thread");
+        let worker_count = thread::available_parallelism()
+            .map_or(2, std::num::NonZeroUsize::get)
+            .clamp(2, 4);
+        for idx in 0..worker_count {
+            let rx = job_rx.clone();
+            let tx = ready_tx.clone();
+            if let Err(err) = thread::Builder::new()
+                .name(format!("engine-thumbnails-{idx}"))
+                .spawn(move || run_thumbnail_worker(rx, tx))
+            {
+                tracing::warn!(
+                    worker = idx,
+                    error = %err,
+                    "failed to spawn background thumbnail worker thread"
+                );
+            }
         }
 
         Self {
@@ -78,21 +102,34 @@ impl ThumbnailService {
             ready_rx,
             requested_hashes: HashMap::new(),
             cached_data_urls: HashMap::new(),
+            existing_disk_files,
             shared_registry,
+            last_seen_revision: None,
+            in_flight_jobs: 0,
+            queued_jobs: 0,
+            last_dirty_notify: None,
+            has_unnotified_ready: false,
+            pending_disk_ready_notify: false,
         }
+    }
+
+    /// Returns the total number of render jobs dispatched to background worker threads.
+    #[must_use]
+    pub const fn queued_jobs_count(&self) -> u64 {
+        self.queued_jobs
+    }
+
+    /// Returns the number of cached `.png` filenames known to exist in `thumbnails_dir`.
+    #[must_use]
+    pub fn cached_disk_files_count(&self) -> usize {
+        self.existing_disk_files.len()
     }
 
     /// Computes the deterministic `.png` disk cache path for `(uuid, source_hash)`.
     #[must_use]
     pub fn thumbnail_file_path(&self, uuid: AssetUuid, source_hash: &str) -> PathBuf {
-        let prefix_len = source_hash.len().min(16);
-        let hash_prefix = if prefix_len == 0 {
-            "nohash"
-        } else {
-            &source_hash[..prefix_len]
-        };
         self.thumbnails_dir
-            .join(format!("{uuid}_{hash_prefix}.png"))
+            .join(thumbnail_file_name(uuid, source_hash))
     }
 
     /// Queues asynchronous thumbnail generation for `record` if its current `source_hash` has not yet
@@ -107,24 +144,88 @@ impl ThumbnailService {
         }
         self.requested_hashes
             .insert(record.uuid, record.source_hash.clone());
-        let png_path = self.thumbnail_file_path(record.uuid, &record.source_hash);
-        let _ = self.job_tx.send(ThumbnailJob {
-            uuid: record.uuid,
-            abs_path,
-            kind: record.kind,
-            source_hash: record.source_hash.clone(),
-            png_path,
-            shared_registry: self.shared_registry.clone(),
-        });
+        let file_name = thumbnail_file_name(record.uuid, &record.source_hash);
+        if self.existing_disk_files.contains(&file_name) {
+            if let Some(shared) = &self.shared_registry {
+                shared.set_has_thumbnail(record.uuid, true);
+            }
+            self.pending_disk_ready_notify = true;
+            return;
+        }
+        let png_path = self.thumbnails_dir.join(&file_name);
+        if self
+            .job_tx
+            .send(ThumbnailJob {
+                uuid: record.uuid,
+                abs_path,
+                kind: record.kind,
+                source_hash: record.source_hash.clone(),
+                file_name,
+                png_path,
+                shared_registry: self.shared_registry.clone(),
+            })
+            .is_ok()
+        {
+            self.in_flight_jobs += 1;
+            self.queued_jobs = self.queued_jobs.saturating_add(1);
+        }
     }
 
     /// Queues thumbnail generation for every indexed asset in `registry` missing a current hash thumbnail.
     pub fn request_all_missing(&mut self, registry: &AssetRegistry) {
-        let snapshot = registry.snapshot(&engine_protocol::AssetListParams::default());
-        let shared = registry.shared();
-        for rec in snapshot.assets {
-            if let Some(abs_path) = shared.resolve_abs_path(rec.uuid) {
-                self.request_for_record(&rec, abs_path);
+        let mut disk_cached_uuids: Vec<AssetUuid> = Vec::new();
+        let mut pending_jobs: Vec<(AssetUuid, AssetKind, String, String, PathBuf)> = Vec::new();
+
+        {
+            let requested_hashes = &mut self.requested_hashes;
+            let existing_disk_files = &self.existing_disk_files;
+            registry.for_each_asset(|rec, abs_path| {
+                if requested_hashes
+                    .get(&rec.uuid)
+                    .is_some_and(|h| h == &rec.source_hash)
+                {
+                    return;
+                }
+                requested_hashes.insert(rec.uuid, rec.source_hash.clone());
+                let file_name = thumbnail_file_name(rec.uuid, &rec.source_hash);
+                if existing_disk_files.contains(&file_name) {
+                    disk_cached_uuids.push(rec.uuid);
+                } else {
+                    pending_jobs.push((
+                        rec.uuid,
+                        rec.kind,
+                        rec.source_hash.clone(),
+                        file_name,
+                        abs_path,
+                    ));
+                }
+            });
+        }
+
+        if !disk_cached_uuids.is_empty() {
+            let newly_marked = registry.shared().set_has_thumbnails_batch(&disk_cached_uuids);
+            if newly_marked > 0 {
+                self.pending_disk_ready_notify = true;
+            }
+        }
+
+        for (uuid, kind, source_hash, file_name, abs_path) in pending_jobs {
+            let png_path = self.thumbnails_dir.join(&file_name);
+            if self
+                .job_tx
+                .send(ThumbnailJob {
+                    uuid,
+                    abs_path,
+                    kind,
+                    source_hash,
+                    file_name,
+                    png_path,
+                    shared_registry: self.shared_registry.clone(),
+                })
+                .is_ok()
+            {
+                self.in_flight_jobs += 1;
+                self.queued_jobs = self.queued_jobs.saturating_add(1);
             }
         }
     }
@@ -138,9 +239,11 @@ impl ThumbnailService {
             return Some(data_url.clone());
         }
 
-        let png_path = self.thumbnail_file_path(uuid, source_hash);
+        let file_name = thumbnail_file_name(uuid, source_hash);
+        let png_path = self.thumbnails_dir.join(&file_name);
         let png_bytes = fs::read(&png_path).ok()?;
         let data_url = encode_png_data_url(&png_bytes);
+        self.existing_disk_files.insert(file_name);
         self.cached_data_urls
             .insert(uuid, (source_hash.to_owned(), data_url.clone()));
         Some(data_url)
@@ -149,7 +252,9 @@ impl ThumbnailService {
     /// Drains finished worker thumbnails, updates `registry` readiness flags, and returns the count ready.
     pub fn poll_completed(&mut self, registry: &mut AssetRegistry) -> usize {
         let mut count = 0usize;
+        let mut ready_uuids = Vec::new();
         while let Ok(ready) = self.ready_rx.try_recv() {
+            self.in_flight_jobs = self.in_flight_jobs.saturating_sub(1);
             let current_hash = self
                 .requested_hashes
                 .get(&ready.uuid)
@@ -157,15 +262,31 @@ impl ThumbnailService {
             if current_hash != Some(ready.source_hash.as_str()) {
                 continue;
             }
-            let data_url = encode_png_data_url(&ready.png_bytes);
+            self.existing_disk_files.insert(ready.file_name);
             self.cached_data_urls
-                .insert(ready.uuid, (ready.source_hash, data_url));
-            registry.shared().set_has_thumbnail(ready.uuid, true);
+                .insert(ready.uuid, (ready.source_hash, ready.data_url));
+            ready_uuids.push(ready.uuid);
             count += 1;
         }
-        if count > 0 {
-            registry.revision = registry.revision.saturating_add(1);
-            registry.dirty = true;
+        if !ready_uuids.is_empty() {
+            registry.shared().set_has_thumbnails_batch(&ready_uuids);
+        }
+        if count > 0 || self.pending_disk_ready_notify {
+            self.has_unnotified_ready = true;
+            self.pending_disk_ready_notify = false;
+        }
+        if self.has_unnotified_ready {
+            let now = Instant::now();
+            let should_flush = self.in_flight_jobs == 0
+                || self
+                    .last_dirty_notify
+                    .is_none_or(|prev| now.saturating_duration_since(prev) >= DIRTY_COALESCE_INTERVAL);
+            if should_flush {
+                registry.revision = registry.revision.saturating_add(1);
+                registry.dirty = true;
+                self.last_dirty_notify = Some(now);
+                self.has_unnotified_ready = false;
+            }
         }
         count
     }
@@ -181,8 +302,39 @@ pub fn poll_thumbnails_system(
         return;
     };
     let _ = ddc;
-    service.request_all_missing(registry);
+    if service.last_seen_revision != Some(registry.revision) {
+        service.request_all_missing(registry);
+    }
     service.poll_completed(registry);
+    service.last_seen_revision = Some(registry.revision);
+}
+
+fn thumbnail_file_name(uuid: AssetUuid, source_hash: &str) -> String {
+    let prefix_len = source_hash.len().min(16);
+    let hash_prefix = if prefix_len == 0 {
+        "nohash"
+    } else {
+        &source_hash[..prefix_len]
+    };
+    format!("{uuid}_{hash_prefix}.png")
+}
+
+fn scan_existing_thumbnail_files(dir: &Path) -> HashSet<String> {
+    let mut files = HashSet::new();
+    let Ok(entries) = fs::read_dir(dir) else {
+        return files;
+    };
+    for entry in entries.flatten() {
+        if !entry.file_type().is_ok_and(|ft| ft.is_file()) {
+            continue;
+        }
+        if let Some(name) = entry.file_name().to_str()
+            && name.ends_with(".png")
+        {
+            files.insert(name.to_owned());
+        }
+    }
+    files
 }
 
 fn encode_png_data_url(png_bytes: &[u8]) -> String {
@@ -197,7 +349,7 @@ fn run_thumbnail_worker(job_rx: Receiver<ThumbnailJob>, ready_tx: Sender<Thumbna
             existing
         } else {
             let rgba = render_asset_thumbnail(&job);
-            let encoded = encode_rgba_png(&rgba);
+            let encoded = encode_rgba_png(rgba);
             if let Some(parent) = job.png_path.parent() {
                 let _ = fs::create_dir_all(parent);
             }
@@ -205,17 +357,19 @@ fn run_thumbnail_worker(job_rx: Receiver<ThumbnailJob>, ready_tx: Sender<Thumbna
             encoded
         };
 
+        let data_url = encode_png_data_url(&png_bytes);
         let _ = ready_tx.send(ThumbnailReady {
             uuid: job.uuid,
             source_hash: job.source_hash,
-            png_bytes,
+            file_name: job.file_name,
+            data_url,
         });
     }
 }
 
-fn encode_rgba_png(rgba: &RgbaImage) -> Vec<u8> {
+fn encode_rgba_png(rgba: RgbaImage) -> Vec<u8> {
     let mut out = Vec::new();
-    let dyn_img = DynamicImage::ImageRgba8(rgba.clone());
+    let dyn_img = DynamicImage::ImageRgba8(rgba);
     if dyn_img
         .write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
         .is_ok()
@@ -247,6 +401,7 @@ fn render_asset_thumbnail(job: &ThumbnailJob) -> RgbaImage {
         | AssetKind::WorldPartition
         | AssetKind::Terrain
         | AssetKind::Foliage
+        | AssetKind::NetConfig
         | AssetKind::Unknown => render_badge_thumbnail(job.kind),
     }
 }
@@ -547,6 +702,7 @@ fn render_badge_thumbnail(kind: AssetKind) -> RgbaImage {
         AssetKind::WorldPartition => Rgba([224, 172, 88, 255]),
         AssetKind::Terrain => Rgba([164, 134, 88, 255]),
         AssetKind::Foliage => Rgba([76, 198, 108, 255]),
+        AssetKind::NetConfig => Rgba([76, 168, 255, 255]),
         AssetKind::Unknown => Rgba([142, 150, 165, 255]),
     };
 
@@ -612,6 +768,44 @@ fn render_badge_thumbnail(kind: AssetKind) -> RgbaImage {
                 mid + 6,
                 mid + 6,
                 Rgba([255, 250, 225, 255]),
+            );
+        }
+        AssetKind::NetConfig => {
+            // Hub-and-spoke network topology icon
+            fill_rect(&mut canvas, mid - 26, mid - 2, mid + 26, mid + 2, accent);
+            fill_rect(&mut canvas, mid - 2, mid - 26, mid + 2, mid + 26, accent);
+            fill_rect(&mut canvas, mid - 10, mid - 10, mid + 10, mid + 10, accent);
+            fill_rect(
+                &mut canvas,
+                mid - 30,
+                mid - 8,
+                mid - 18,
+                mid + 8,
+                Rgba([164, 224, 255, 255]),
+            );
+            fill_rect(
+                &mut canvas,
+                mid + 18,
+                mid - 8,
+                mid + 30,
+                mid + 8,
+                Rgba([164, 224, 255, 255]),
+            );
+            fill_rect(
+                &mut canvas,
+                mid - 8,
+                mid - 30,
+                mid + 8,
+                mid - 18,
+                Rgba([164, 224, 255, 255]),
+            );
+            fill_rect(
+                &mut canvas,
+                mid - 8,
+                mid + 18,
+                mid + 8,
+                mid + 30,
+                Rgba([164, 224, 255, 255]),
             );
         }
         _ => {
