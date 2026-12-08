@@ -1,0 +1,58 @@
+[package]
+name = "engine_terrain"
+description = "Stage 10.3 heightfield Terrain (sculpt/paint brushes, PBR splatting, Rapier3D Heightfield) and GPU-instanced Foliage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+bevy_app.workspace = true
+bevy_asset.workspace = true
+bevy_camera.workspace = true
+bevy_color.workspace = true
+bevy_ecs.workspace = true
+bevy_gizmos.workspace = true
+bevy_gltf.workspace = true
+bevy_image.workspace = true
+bevy_light.workspace = true
+bevy_material = { path = "../../../crates/bevy_material" }
+bevy_math.workspace = true
+bevy_mesh.workspace = true
+bevy_pbr.workspace = true
+bevy_picking.workspace = true
+bevy_reflect.workspace = true
+bevy_render.workspace = true
+bevy_shader = { path = "../../../crates/bevy_shader" }
+bevy_time.workspace = true
+bevy_transform.workspace = true
+engine_assets.workspace = true
+engine_core.workspace = true
+engine_physics.workspace = true
+engine_project_settings.workspace = true
+engine_protocol.workspace = true
+engine_scene.workspace = true
+ron.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+bevy_core_pipeline = { path = "../../../crates/bevy_core_pipeline" }
+bevy_diagnostic.workspace = true
+bevy_input.workspace = true
+bevy_log.workspace = true
+bevy_window.workspace = true
+bevy_world_serialization.workspace = true
+engine_world.workspace = true
+image.workspace = true
+tempfile = "3"
+
+[[bench]]
+name = "terrain_perf"
+harness = false

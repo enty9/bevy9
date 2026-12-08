@@ -111,6 +111,17 @@ const CURATED_DEFAULTS: Record<string, unknown> = {
     asset: null,
     tile_scale: 1.0,
   },
+  "engine_terrain::components::Terrain": {
+    asset: null,
+    generate_collider: true,
+    cast_shadows: true,
+  },
+  "engine_terrain::components::Foliage": {
+    asset: null,
+    terrain_entity: null,
+    density_scale: 1.0,
+    wind_scale: 1.0,
+  },
   "engine_core::asset_id::AssetUuid": "00000000-0000-0000-0000-000000000000",
   "engine_scene::components::SceneCamera3d": {
     fov_degrees: 45.0,

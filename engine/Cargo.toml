@@ -11,6 +11,7 @@ members = [
   "crates/engine_vfx",
   "crates/engine_navigation",
   "crates/engine_world",
+  "crates/engine_terrain",
   "crates/engine_render",
   "crates/engine_scene",
   "crates/engine_scripting",
@@ -52,6 +53,7 @@ engine_audio = { path = "crates/engine_audio" }
 engine_vfx = { path = "crates/engine_vfx" }
 engine_navigation = { path = "crates/engine_navigation" }
 engine_world = { path = "crates/engine_world" }
+engine_terrain = { path = "crates/engine_terrain" }
 engine_render = { path = "crates/engine_render" }
 engine_scene = { path = "crates/engine_scene" }
 engine_scripting = { path = "crates/engine_scripting" }

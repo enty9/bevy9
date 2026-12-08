@@ -30,6 +30,16 @@ export const DEFAULT_VFX_PROJECT_SETTINGS: VfxProjectSettings = {
   shadow_ray_steps: 48,
 };
 
+export interface TerrainProjectSettings {
+  enabled: boolean;
+  max_foliage_instances: number;
+}
+
+export const DEFAULT_TERRAIN_PROJECT_SETTINGS: TerrainProjectSettings = {
+  enabled: false,
+  max_foliage_instances: 32768,
+};
+
 export interface ProjectSettings {
   project: { default_mode: WorldMode; startup_scene: string; input_mapping?: string };
   render: { profile: RenderProfile };
@@ -38,6 +48,7 @@ export interface ProjectSettings {
   vfx?: VfxProjectSettings;
   navigation?: { enabled: boolean };
   world_partition?: { enabled: boolean };
+  terrain?: TerrainProjectSettings;
 }
 
 export function loadProjectSettings(root: string): Promise<ProjectSettings> {

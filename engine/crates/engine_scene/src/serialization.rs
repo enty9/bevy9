@@ -482,7 +482,16 @@ pub fn snapshot_subtree(world: &World, root: Entity) -> Result<SubtreeSnapshot, 
         .get::<ChildOf>()
         .and_then(|child_of| world.get::<EntityGuid>(child_of.parent()).copied());
 
-    let subtree_entities = collect_subtree_entities(world, root);
+    let mut subtree_entities = collect_subtree_entities(world, root);
+    // Exclude non-scene runtime-hydrated children (such as terrain chunks/colliders,
+    // foliage clusters/instances, glTF roots, and tilemap tiles) so Undo/Redo snapshots
+    // never duplicate transient runtime entities.
+    subtree_entities.retain(|&entity| {
+        entity == root
+            || (world.get::<SublevelMember>(entity).is_none()
+                && (world.get::<SceneEntity>(entity).is_some()
+                    || world.get::<EntityGuid>(entity).is_some()))
+    });
     let type_registry = world.resource::<AppTypeRegistry>().read();
     let filter = world
         .get_resource::<SceneSerializationFilter>()

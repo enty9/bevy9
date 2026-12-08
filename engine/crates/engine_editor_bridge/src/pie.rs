@@ -95,6 +95,26 @@ pub struct PieStateTransition {
 }
 
 #[derive(Debug, Clone)]
+struct SavedTerrainEditState {
+    guid: EntityGuid,
+    bound_uuid: Option<engine_core::AssetUuid>,
+    handle: Option<bevy_asset::Handle<engine_terrain::TerrainAsset>>,
+    unsaved_edits: bool,
+    undo_stack: Vec<engine_terrain::TerrainAsset>,
+    redo_stack: Vec<engine_terrain::TerrainAsset>,
+}
+
+#[derive(Debug, Clone)]
+struct SavedFoliageEditState {
+    guid: EntityGuid,
+    bound_uuid: Option<engine_core::AssetUuid>,
+    handle: Option<bevy_asset::Handle<engine_terrain::FoliageAsset>>,
+    unsaved_edits: bool,
+    undo_stack: Vec<engine_terrain::FoliageAsset>,
+    redo_stack: Vec<engine_terrain::FoliageAsset>,
+}
+
+#[derive(Debug, Clone)]
 struct SavedEditorState {
     snapshot: PieSnapshot,
     editor_camera: Option<EditorCameraState>,
@@ -102,6 +122,8 @@ struct SavedEditorState {
     viewport_show_grid: Option<bool>,
     vfx_draw_gizmos: Option<bool>,
     selection: Vec<EntityGuid>,
+    terrain_edits: Vec<SavedTerrainEditState>,
+    foliage_edits: Vec<SavedFoliageEditState>,
 }
 
 /// ECS resource holding Play-In-Editor session state, pre-PIE snapshot, and telemetry.
@@ -513,6 +535,11 @@ impl PieController {
         let saved_session = world.resource_mut::<PieSessionState>().saved_session.take();
         let mut restored_selection = Vec::new();
         if let Some(saved) = saved_session {
+            restore_terrain_and_foliage_edit_states(
+                world,
+                saved.terrain_edits,
+                saved.foliage_edits,
+            );
             if let Some(mut vfx) = world.get_resource_mut::<VfxOptions>()
                 && let Some(draw_gizmos) = saved.vfx_draw_gizmos
             {
@@ -642,10 +669,123 @@ fn reset_gizmo_transient_state(world: &mut World) {
     }
 }
 
+fn capture_terrain_and_foliage_edit_states(
+    world: &mut World,
+) -> (Vec<SavedTerrainEditState>, Vec<SavedFoliageEditState>) {
+    let terrain_edits = {
+        let mut q = world.query::<(&EntityGuid, &engine_terrain::TerrainLiveState)>();
+        q.iter(world)
+            .map(|(&guid, live)| SavedTerrainEditState {
+                guid,
+                bound_uuid: live.bound_uuid,
+                handle: live.handle.clone(),
+                unsaved_edits: live.unsaved_edits,
+                undo_stack: live.undo_stack.clone(),
+                redo_stack: live.redo_stack.clone(),
+            })
+            .collect()
+    };
+    let foliage_edits = {
+        let mut q = world.query::<(&EntityGuid, &engine_terrain::FoliageLiveState)>();
+        q.iter(world)
+            .map(|(&guid, live)| SavedFoliageEditState {
+                guid,
+                bound_uuid: live.bound_uuid,
+                handle: live.handle.clone(),
+                unsaved_edits: live.unsaved_edits,
+                undo_stack: live.undo_stack.clone(),
+                redo_stack: live.redo_stack.clone(),
+            })
+            .collect()
+    };
+    (terrain_edits, foliage_edits)
+}
+
+fn restore_terrain_and_foliage_edit_states(
+    world: &mut World,
+    terrain_edits: Vec<SavedTerrainEditState>,
+    foliage_edits: Vec<SavedFoliageEditState>,
+) {
+    let guid_map_entries: Vec<(EntityGuid, Entity)> = world
+        .get_resource::<EntityGuidMap>()
+        .map(|map| {
+            terrain_edits
+                .iter()
+                .map(|t| t.guid)
+                .chain(foliage_edits.iter().map(|f| f.guid))
+                .filter_map(|g| map.get_entity(g).map(|e| (g, e)))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let lookup = |guid: EntityGuid| -> Option<Entity> {
+        guid_map_entries
+            .iter()
+            .find_map(|&(g, e)| (g == guid).then_some(e))
+    };
+
+    for saved in terrain_edits {
+        let Some(entity) = lookup(saved.guid) else {
+            continue;
+        };
+        let Some(terrain) = world.get::<engine_terrain::Terrain>(entity).cloned() else {
+            continue;
+        };
+        if terrain.asset != saved.bound_uuid {
+            continue;
+        }
+        if let Ok(mut ec) = world.get_entity_mut(entity) {
+            ec.insert(engine_terrain::TerrainLiveState {
+                bound_uuid: saved.bound_uuid,
+                handle: saved.handle,
+                collider_enabled: terrain.generate_collider,
+                cast_shadows: terrain.cast_shadows,
+                full_rebuild: true,
+                material_dirty: true,
+                collider_dirty: terrain.generate_collider,
+                unsaved_edits: saved.unsaved_edits,
+                undo_stack: saved.undo_stack,
+                redo_stack: saved.redo_stack,
+                ..Default::default()
+            });
+        }
+    }
+
+    for saved in foliage_edits {
+        let Some(entity) = lookup(saved.guid) else {
+            continue;
+        };
+        let Some(foliage) = world.get::<engine_terrain::Foliage>(entity).cloned() else {
+            continue;
+        };
+        if foliage.asset != saved.bound_uuid {
+            continue;
+        }
+        if let Ok(mut ec) = world.get_entity_mut(entity) {
+            ec.insert(engine_terrain::FoliageLiveState {
+                bound_uuid: saved.bound_uuid,
+                handle: saved.handle,
+                last_density_scale: foliage.density_scale,
+                last_wind_scale: foliage.wind_scale,
+                needs_rebuild: true,
+                unsaved_edits: saved.unsaved_edits,
+                undo_stack: saved.undo_stack,
+                redo_stack: saved.redo_stack,
+                ..Default::default()
+            });
+        }
+    }
+}
+
 fn enter_pie(world: &mut World, target_state: PieState) -> Result<(), PieError> {
     // Flush any completed gizmo transforms before taking the pre-PIE snapshot.
     crate::history::capture_gizmo_commits_system(world);
     reset_gizmo_transient_state(world);
+    if let Some(mut brush_tool) = world.get_resource_mut::<engine_terrain::TerrainBrushTool>() {
+        brush_tool.deactivate();
+    }
+    engine_terrain::flush_dirty_terrain_colliders(world);
+    let (terrain_edits, foliage_edits) = capture_terrain_and_foliage_edit_states(world);
 
     let snapshot = capture_pie_snapshot(world)?;
 
@@ -730,6 +870,8 @@ fn enter_pie(world: &mut World, target_state: PieState) -> Result<(), PieError> 
             viewport_show_grid,
             vfx_draw_gizmos,
             selection,
+            terrain_edits,
+            foliage_edits,
         });
     }
 

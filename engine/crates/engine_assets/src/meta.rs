@@ -118,6 +118,10 @@ pub fn infer_asset_kind(path: &Path) -> AssetKind {
         AssetKind::BehaviorTree
     } else if lower.ends_with(".partition.ron") {
         AssetKind::WorldPartition
+    } else if lower.ends_with(".terrain.ron") {
+        AssetKind::Terrain
+    } else if lower.ends_with(".foliage.ron") {
+        AssetKind::Foliage
     } else if lower.ends_with(".rhai") {
         AssetKind::Script
     } else if [".wav", ".ogg", ".mp3", ".flac"]

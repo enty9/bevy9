@@ -175,6 +175,14 @@ cd engine/editor/src-tauri && cargo tauri dev
 
 Для своей сцены добавьте компонент `FloatingOrigin { threshold }` на постоянную игровую сущность (или её камеру-потомка) и при необходимости `OriginPinned` на скайбокс или фоновые риги. В режиме `2D` ось Z не смещается, сохраняя порядок слоёв спрайтов.
 
+### Ландшафт и фолиаж
+
+1. В `sandbox_3d` откройте **Project Settings → Terrain & Foliage**, включите **Enable Terrain heightfields & GPU-instanced Foliage** (`[terrain] enabled = true`, `max_foliage_instances = 32768`), сохраните настройки и перезапустите хост. Старые проекты без `[terrain]` сохраняют прежнее поведение.
+2. Откройте [scenes/terrain_foliage.level.ron](engine/samples/sandbox_3d/scenes/terrain_foliage.level.ron). На сцене загружается холмистый 4-слойный ландшафт [meadow.terrain.ron](engine/samples/sandbox_3d/assets/terrain/meadow.terrain.ron) (Grass / Dirt / Rock / Snow) со статическим коллайдером `Heightfield` в `rapier3d`, GPU-инстансированная растительность [meadow.foliage.ron](engine/samples/sandbox_3d/assets/terrain/meadow.foliage.ron) (трава, кусты, деревья и камни с ветровым покачиванием и distance culling кластеров) и динамический шар **Rolling Ball**.
+3. Выберите **Meadow Terrain** в Outliner → в Inspector откроется **Terrain Sculpt & Splat**. Нажмите **Sculpt / Paint in Viewport** (или выберите режим `Raise`, `Lower`, `Smooth`, `Flatten`, `Noise`, `Paint Layer`), настройте радиус, силу и falloff и рисуйте ЛКМ прямо во вьюпорте (на поверхности отображается кольцо кисти; `Esc` выходит из режима кисти). При включённом **Auto-resnap linked foliage** растительность автоматически подстраивается под изменённый рельеф. Проверьте **Undo/Redo**, **PBR Splat Layers** (цвет, текстура альбедо, UV scale, roughness) и **Save .terrain.ron**.
+4. Выберите **Meadow Foliage** → в Inspector откроется **Foliage Instancing & Scatter**. Нажмите **Paint Foliage in Viewport** для кисти `Paint` / `Erase`, либо используйте **Scatter** (выбор вида, числа инстансов и seed), **Resnap** и каталог видов (процедурные `GrassClump`/`Bush`/`StylizedTree`/`Rock` или кастомный `.glb`/`.gltf`), затем **Save .foliage.ron**.
+5. Нажмите **Play (PIE)**: режим кисти автоматически отключается, **Rolling Ball** падает и катится по актуальной поверхности `Heightfield`, а **Stop** возвращает исходное состояние сцены. Новый ландшафт или слой растительности можно создать из контекстного меню **Content Browser → Create Asset → Terrain / Foliage** или перетащить `.terrain.ron`/`.foliage.ron` во вьюпорт.
+
 ### Запуск standalone `engine_runtime`
 
 ```bash

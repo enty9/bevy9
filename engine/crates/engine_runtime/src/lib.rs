@@ -375,6 +375,11 @@ pub fn build_app_with_plugins(
     app.add_plugins(engine_world::EngineWorldPlugin {
         enabled: manifest.defaults.world_partition.enabled,
     });
+    app.insert_resource(engine_terrain::TerrainOptions::from_settings(
+        manifest.defaults.terrain,
+        mode == RuntimeMode::Editor,
+    ));
+    app.add_plugins(engine_terrain::EngineTerrainPlugin);
     engine_sdk::install(&mut app, plugins, mode == RuntimeMode::Editor)?;
     app.add_plugins(EngineScriptingPlugin);
     if mode != RuntimeMode::Headless {

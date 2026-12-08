@@ -19,6 +19,46 @@ pub struct RuntimeDefaults {
     pub navigation: NavigationSettings,
     /// Optional spatial streaming of additive `.level.ron` files.
     pub world_partition: WorldPartitionSettings,
+    /// Optional Terrain heightfields and GPU-instanced Foliage subsystem (`[terrain]`).
+    pub terrain: TerrainSettings,
+}
+
+/// Minimum allowed instanced foliage budget per Foliage component in `project.toml`.
+pub const MIN_FOLIAGE_MAX_INSTANCES: u32 = 64;
+/// Maximum allowed instanced foliage budget per Foliage component in `project.toml`.
+pub const MAX_FOLIAGE_MAX_INSTANCES: u32 = 200_000;
+
+/// Terrain heightfield and GPU-instanced foliage defaults (`[terrain]`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TerrainSettings {
+    /// Enables `.terrain.ron` heightfield meshing/physics and `.foliage.ron` GPU instancing.
+    pub enabled: bool,
+    /// Upper cap on active instances hydrated per Foliage component (`64..=200_000`).
+    pub max_foliage_instances: u32,
+}
+
+impl Default for TerrainSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            max_foliage_instances: 32_768,
+        }
+    }
+}
+
+impl TerrainSettings {
+    /// Rejects foliage instance budgets outside supported bounds.
+    pub fn validate(&self) -> Result<(), String> {
+        if !(MIN_FOLIAGE_MAX_INSTANCES..=MAX_FOLIAGE_MAX_INSTANCES)
+            .contains(&self.max_foliage_instances)
+        {
+            return Err(format!(
+                "terrain.max_foliage_instances must be between {MIN_FOLIAGE_MAX_INSTANCES} and {MAX_FOLIAGE_MAX_INSTANCES}"
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Existing projects only run streaming systems if explicitly enabled.
@@ -255,6 +295,35 @@ mod tests {
             ..Default::default()
         };
         assert!(invalid_steps.validate().is_err());
+    }
+
+    #[test]
+    fn terrain_settings_default_and_validate() {
+        let legacy: RuntimeDefaults = toml::from_str("").expect("empty defaults should parse");
+        assert!(!legacy.terrain.enabled);
+        assert_eq!(legacy.terrain.max_foliage_instances, 32_768);
+        assert!(legacy.terrain.validate().is_ok());
+
+        let parsed: RuntimeDefaults = toml::from_str(
+            "[terrain]\nenabled = true\nmax_foliage_instances = 65536\n",
+        )
+        .expect("terrain table should parse");
+        assert!(parsed.terrain.enabled);
+        assert_eq!(parsed.terrain.max_foliage_instances, 65_536);
+        assert!(parsed.terrain.validate().is_ok());
+
+        assert!(TerrainSettings {
+            enabled: true,
+            max_foliage_instances: 8,
+        }
+        .validate()
+        .is_err());
+        assert!(TerrainSettings {
+            enabled: true,
+            max_foliage_instances: 500_000,
+        }
+        .validate()
+        .is_err());
     }
 
     #[test]

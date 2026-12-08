@@ -361,10 +361,14 @@ pub(crate) fn update_transform_gizmos_system(
     mut gizmo_state: ResMut<TransformGizmoState>,
     mut active_scene: Option<ResMut<ActiveScene>>,
     native_keys: Option<Res<ButtonInput<KeyCode>>>,
+    brush_tool: Option<Res<engine_terrain::TerrainBrushTool>>,
     cameras: Query<(&Camera, &Projection, &GlobalTransform), EditorCameraLookupFilter>,
     mut transforms: Query<(&mut Transform, &GlobalTransform, Option<&ChildOf>)>,
     scene_entities: Query<&EntityGuid, With<SceneEntity>>,
 ) {
+    if brush_tool.as_deref().is_some_and(engine_terrain::TerrainBrushTool::is_active) {
+        return;
+    }
     let rmb_held = pointer_state.right_down || camera_state.is_right_down();
     gizmo_state.apply_shortcuts(
         &frame_input.events,
@@ -416,6 +420,7 @@ pub(crate) fn handle_viewport_selection_picking(
     guid_map: Option<Res<EntityGuidMap>>,
     pointer_state: Res<EditorPointerState>,
     gizmo_state: Option<Res<TransformGizmoState>>,
+    brush_tool: Option<Res<engine_terrain::TerrainBrushTool>>,
     hover_map: Option<Res<HoverMap>>,
     mut selection: ResMut<EditorSelection>,
     mut hovered: ResMut<EditorHoveredEntity>,
@@ -423,6 +428,10 @@ pub(crate) fn handle_viewport_selection_picking(
     scene_entities: Query<&EntityGuid, With<SceneEntity>>,
     parents: Query<&ChildOf>,
 ) {
+    if brush_tool.as_deref().is_some_and(engine_terrain::TerrainBrushTool::is_active) {
+        hovered.guid = None;
+        return;
+    }
     if let Some(map) = guid_map.as_deref() {
         let valid: Vec<EntityGuid> = selection
             .guids()
@@ -1274,11 +1283,15 @@ pub(crate) fn draw_transform_gizmos_system(
     selection: Res<EditorSelection>,
     guid_map: Option<Res<EntityGuidMap>>,
     gizmo_state: Res<TransformGizmoState>,
+    brush_tool: Option<Res<engine_terrain::TerrainBrushTool>>,
     mut gizmos: Gizmos<EditorOverlayGizmoGroup>,
     cameras: Query<(&Camera, &Projection, &GlobalTransform), EditorCameraLookupFilter>,
     transforms: Query<(&Transform, &GlobalTransform, Option<&ChildOf>)>,
     scene_entities: Query<&EntityGuid, With<SceneEntity>>,
 ) {
+    if brush_tool.as_deref().is_some_and(engine_terrain::TerrainBrushTool::is_active) {
+        return;
+    }
     let targets = collect_topmost_selected_targets(
         &selection,
         guid_map.as_deref(),

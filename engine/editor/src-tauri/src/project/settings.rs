@@ -90,6 +90,7 @@ pub(crate) fn save(root: &Path, expected: ProjectSettings, next: ProjectSettings
     }
     next.defaults.audio.validate().map_err(anyhow::Error::msg)?;
     next.defaults.vfx.validate().map_err(anyhow::Error::msg)?;
+    next.defaults.terrain.validate().map_err(anyhow::Error::msg)?;
     if expected == next {
         return Ok(());
     }
@@ -178,6 +179,8 @@ mod tests {
         edited.defaults.vfx.lighting_2d = true;
         edited.defaults.vfx.max_particles_per_emitter = 16_384;
         edited.defaults.vfx.shadow_ray_steps = 64;
+        edited.defaults.terrain.enabled = true;
+        edited.defaults.terrain.max_foliage_instances = 48_000;
         save(root, original.clone(), edited.clone()).unwrap();
         assert_eq!(load(root).unwrap(), edited);
         assert!(save(root, original.clone(), original.clone()).is_err());
@@ -202,6 +205,7 @@ mod tests {
             |s: &mut ProjectSettings| s.defaults.audio.master.low_pass_hz = 0.,
             |s: &mut ProjectSettings| s.defaults.vfx.max_particles_per_emitter = 4,
             |s: &mut ProjectSettings| s.defaults.vfx.shadow_ray_steps = 512,
+            |s: &mut ProjectSettings| s.defaults.terrain.max_foliage_instances = 10,
             |s: &mut ProjectSettings| s.project.default_mode = "4d".into(),
         ] {
             let mut next = original.clone();

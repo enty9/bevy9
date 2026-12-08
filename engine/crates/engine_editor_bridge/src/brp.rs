@@ -105,6 +105,7 @@ pub fn build_remote_plugin() -> RemotePlugin {
     let remote = crate::gameplay::register(crate::tilemaps::register(remote));
     let remote = crate::audio_graph::register(crate::vscript::register(remote));
     let remote = crate::vfx::register(remote);
+    let remote = crate::terrain::register(remote);
     crate::pie::register(remote)
 }
 
@@ -1273,6 +1274,55 @@ fn handle_asset_spawn_in_viewport(In(params): In<Option<Value>>, world: &mut Wor
                 ))
                 .id();
             (entity, guid, format!("Spawn VFX {stem}"))
+        }
+        AssetKind::Terrain => {
+            let guid = EntityGuid::new();
+            let entity = world
+                .spawn((
+                    SceneEntity,
+                    guid,
+                    Name::new(stem.clone()),
+                    Transform::from_translation(pos),
+                    Visibility::default(),
+                    engine_terrain::Terrain {
+                        asset: Some(params.uuid),
+                        generate_collider: true,
+                        cast_shadows: true,
+                    },
+                ))
+                .id();
+            (entity, guid, format!("Spawn Terrain {stem}"))
+        }
+        AssetKind::Foliage => {
+            let guid = EntityGuid::new();
+            let linked_terrain = {
+                let mut q =
+                    world.query_filtered::<(&EntityGuid, &Transform), With<engine_terrain::Terrain>>();
+                let mut iter = q.iter(world);
+                iter.next()
+                    .map(|(&g, &t)| (g, t))
+                    .filter(|_| iter.next().is_none())
+            };
+            let (terrain_entity, spawn_transform) = match linked_terrain {
+                Some((t_guid, t_tfm)) => (Some(t_guid), t_tfm),
+                None => (None, Transform::from_translation(pos)),
+            };
+            let entity = world
+                .spawn((
+                    SceneEntity,
+                    guid,
+                    Name::new(stem.clone()),
+                    spawn_transform,
+                    Visibility::default(),
+                    engine_terrain::Foliage {
+                        asset: Some(params.uuid),
+                        terrain_entity,
+                        density_scale: 1.0,
+                        wind_scale: 1.0,
+                    },
+                ))
+                .id();
+            (entity, guid, format!("Spawn Foliage {stem}"))
         }
         AssetKind::Scene
         | AssetKind::NavMesh

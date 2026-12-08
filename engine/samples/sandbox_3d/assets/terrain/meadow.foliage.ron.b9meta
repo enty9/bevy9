@@ -1,0 +1,14 @@
+(
+    schema_version: 1,
+    uuid: ("ed200000-0000-4000-8000-000000000002"),
+    kind: foliage,
+    source_hash: "5c84543f08ff7301e6218eb2713a8b506bd8e2263d2ecb06f6ec2ce02d3d6667",
+    tags: [
+        "terrain",
+        "stage10_3",
+    ],
+    dependencies: [],
+    import_settings: (
+        kind: "generic",
+    ),
+)

@@ -23,6 +23,7 @@ import {
   Image as ImageIcon,
   LayoutGrid,
   List,
+  Mountain,
   Music2,
   Package,
   Pencil,
@@ -32,6 +33,7 @@ import {
   Sparkles,
   Square,
   Trash2,
+  Trees,
   Upload,
 } from "lucide-react";
 import {
@@ -110,6 +112,8 @@ const KIND_FILTERS: Array<{ id: AssetKind | "all"; label: string }> = [
   { id: "nav_mesh", label: "Navigation" },
   { id: "behavior_tree", label: "Behavior Trees" },
   { id: "world_partition", label: "World Partitions" },
+  { id: "terrain", label: "Terrains" },
+  { id: "foliage", label: "Foliage" },
 ];
 
 function formatBytes(bytes: number): string {
@@ -150,6 +154,10 @@ function renderKindIcon(kind: AssetKind, size = 18) {
       return <Music2 size={size} className="cb-kind-icon kind-audio" />;
     case "vfx":
       return <Sparkles size={size} className="cb-kind-icon kind-vfx" />;
+    case "terrain":
+      return <Mountain size={size} className="cb-kind-icon kind-terrain" />;
+    case "foliage":
+      return <Trees size={size} className="cb-kind-icon kind-foliage" />;
     case "unknown":
       return <Box size={size} className="cb-kind-icon" />;
   }
@@ -181,6 +189,10 @@ function kindShortLabel(kind: AssetKind): string {
       return "AUDIO";
     case "vfx":
       return "VFX";
+    case "terrain":
+      return "TERRAIN";
+    case "foliage":
+      return "FOLIAGE";
     case "unknown":
       return "FILE";
   }
@@ -198,6 +210,10 @@ function renderCbMenuIcon(icon?: string) {
       return <FileCode2 size={13} className="cb-kind-icon kind-script" />;
     case "tilemap":
       return <Grid2x2 size={13} className="cb-kind-icon kind-tilemap" />;
+    case "terrain":
+      return <Mountain size={13} className="cb-kind-icon kind-terrain" />;
+    case "foliage":
+      return <Trees size={13} className="cb-kind-icon kind-foliage" />;
     case "folder":
       return <FolderPlus size={13} className="cb-folder-glyph" />;
     case "open_folder":
@@ -940,6 +956,50 @@ export function ContentBrowserPanel({
           onEditTilemap(null);
         },
       });
+    }
+    if (brpClient) {
+      createItems.push(
+        {
+          id: "create:terrain",
+          label: "Terrain (.terrain.ron)",
+          keywords: "new terrain heightfield landscape hills",
+          icon: "terrain",
+          disabled: !snapshot || busyAction,
+          onSelect: () => {
+            const prefix = targetFolder ? `${targetFolder}/` : "terrain/";
+            const stamp = Date.now().toString(36).slice(-4);
+            void brpClient
+              .terrainCreate({
+                relative_path: `${prefix}terrain_${stamp}.terrain.ron`,
+                rows: 33,
+                columns: 33,
+                size: [48, 48],
+                rolling_hills_amplitude: 3.5,
+                spawn_entity: true,
+              })
+              .then(() => onRefreshAssets())
+              .catch((err) => setActionError(String(err)));
+          },
+        },
+        {
+          id: "create:foliage",
+          label: "Foliage (.foliage.ron)",
+          keywords: "new foliage vegetation grass trees scatter",
+          icon: "foliage",
+          disabled: !snapshot || busyAction,
+          onSelect: () => {
+            const prefix = targetFolder ? `${targetFolder}/` : "terrain/";
+            const stamp = Date.now().toString(36).slice(-4);
+            void brpClient
+              .foliageCreate({
+                relative_path: `${prefix}foliage_${stamp}.foliage.ron`,
+                spawn_entity: true,
+              })
+              .then(() => onRefreshAssets())
+              .catch((err) => setActionError(String(err)));
+          },
+        },
+      );
     }
     if (onRequestCreateObject) {
       createItems.push({

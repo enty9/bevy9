@@ -12,6 +12,7 @@ pub mod ipc_server;
 pub mod picking;
 pub mod pie;
 pub mod selection;
+mod terrain;
 mod vfx;
 mod vscript;
 
@@ -182,6 +183,7 @@ impl Plugin for EditorBridgePlugin {
             (
                 (
                     gameplay::focus_selection.run_if(pie::is_editing),
+                    terrain::update_terrain_brush_tool_system.run_if(pie::is_editing),
                     picking::update_transform_gizmos_system.run_if(pie::is_editing),
                 )
                     .chain()
@@ -201,6 +203,9 @@ impl Plugin for EditorBridgePlugin {
                         .run_if(pie::is_editing)
                         .run_if(resource_exists::<GizmoStorage<EditorOverlayGizmoGroup, ()>>),
                     picking::draw_transform_gizmos_system
+                        .run_if(pie::is_editing)
+                        .run_if(resource_exists::<GizmoStorage<EditorOverlayGizmoGroup, ()>>),
+                    terrain::draw_terrain_brush_gizmo_system
                         .run_if(pie::is_editing)
                         .run_if(resource_exists::<GizmoStorage<EditorOverlayGizmoGroup, ()>>),
                     ipc_server::detect_scene_hierarchy_changes,

@@ -272,6 +272,7 @@ impl Catalog {
                     | "prefab_uuid"
                     | "effect_uuid"
                     | "normal_map"
+                    | "albedo_texture"
                     | "level"
                     | "partition"
             ) {

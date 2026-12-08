@@ -1,0 +1,14 @@
+(
+    schema_version: 1,
+    uuid: ("ed200000-0000-4000-8000-000000000001"),
+    kind: terrain,
+    source_hash: "6e3535dd1ed5fcbc2007e31666dc4e372f01c73f4a4255f6d3b604fe9b250eab",
+    tags: [
+        "terrain",
+        "stage10_3",
+    ],
+    dependencies: [],
+    import_settings: (
+        kind: "generic",
+    ),
+)

@@ -3271,3 +3271,128 @@ button.ghost-btn:hover:not(:disabled) {
   border-color: rgba(61, 158, 245, 0.45);
   color: #e9f4ff;
 }
+
+/* Stage 10.3 Terrain & Foliage Editor */
+.cb-kind-icon.kind-terrain {
+  color: #c79f62;
+}
+
+.cb-kind-icon.kind-foliage {
+  color: #56c978;
+}
+
+.terrain-editor-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.terrain-stats-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  font-size: 11px;
+  color: var(--text-muted, #9aa4b4);
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.terrain-action-row,
+.terrain-generators-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.terrain-brush-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.terrain-brush-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11px;
+}
+
+.terrain-amp-input {
+  width: 68px;
+}
+
+.terrain-subhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 4px;
+  font-size: 12px;
+}
+
+.terrain-layers-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.terrain-layer-item {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.terrain-layer-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.terrain-layer-idx {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted, #9aa4b4);
+  min-width: 20px;
+}
+
+.terrain-layer-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+}
+
+.terrain-layer-meta label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.terrain-layer-meta input[type="number"] {
+  width: 54px;
+}
+
+.viewport-brush-banner {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 12;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(20, 32, 26, 0.88);
+  border: 1px solid rgba(86, 201, 120, 0.55);
+  color: #dff8e7;
+  font-size: 12px;
+  backdrop-filter: blur(6px);
+}

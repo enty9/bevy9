@@ -57,6 +57,8 @@ interface ViewportPanelProps {
   assets?: AssetRecord[];
   vimFlyMode?: boolean;
   vimPanelFocused?: boolean;
+  terrainBrushBanner?: string | null;
+  onExitTerrainBrush?: () => void;
   onFocusPanel?: () => void;
   onRightButtonChange?: (down: boolean) => void;
   subscribeFrames: FrameSubscriber;
@@ -113,6 +115,8 @@ export function ViewportPanel({
   assets,
   vimFlyMode = false,
   vimPanelFocused = false,
+  terrainBrushBanner = null,
+  onExitTerrainBrush,
   onFocusPanel,
   onRightButtonChange,
   subscribeFrames,
@@ -938,6 +942,21 @@ export function ViewportPanel({
                 {pieActive
                   ? "Drop asset to spawn temporarily in PIE"
                   : "Drop asset to spawn in scene"}
+              </div>
+            )}
+
+            {!pieActive && terrainBrushBanner && (
+              <div className="viewport-brush-banner" role="status">
+                <span>{terrainBrushBanner}</span>
+                {onExitTerrainBrush && (
+                  <button
+                    type="button"
+                    className="ghost-btn"
+                    onClick={onExitTerrainBrush}
+                  >
+                    Exit Brush
+                  </button>
+                )}
               </div>
             )}
 

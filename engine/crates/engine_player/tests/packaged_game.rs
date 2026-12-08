@@ -423,3 +423,81 @@ shadow_ray_steps = 32
         thread::sleep(Duration::from_millis(5));
     }
 }
+
+#[test]
+fn terrain_heightfield_and_foliage_load_and_collide_from_pak() {
+    use bevy::prelude::{Transform, With};
+    use engine_core::EntityGuidMap;
+    use engine_terrain::{FoliageInstanceEntity, TerrainAsset, TerrainColliderChild};
+
+    let dir = package("sandbox_3d");
+    let (mut manifest, _) = engine_core::ProjectManifest::load_from_dir(dir.path()).unwrap();
+    manifest.project.startup_scene = "scenes/terrain_foliage.level.ron".into();
+    manifest.defaults.terrain.enabled = true;
+    manifest.save_to_file(dir.path().join("project.toml")).unwrap();
+
+    let mut app = engine_player::build_game(dir.path(), true, None).unwrap();
+    app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+        Duration::from_secs_f64(1.0 / 60.0),
+    ));
+
+    let ball_guid = EntityGuid::parse_str("ed200000-0000-4000-8000-000000000103").unwrap();
+    let ball = app
+        .world()
+        .resource::<EntityGuidMap>()
+        .get_entity(ball_guid)
+        .unwrap();
+
+    // Wait for `.terrain.ron` and `.foliage.ron` to stream asynchronously from `game.pak`.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let expected_surface_y;
+    loop {
+        app.update();
+        let has_collider = app
+            .world_mut()
+            .query_filtered::<bevy::prelude::Entity, With<TerrainColliderChild>>()
+            .iter(app.world())
+            .count()
+            == 1;
+        let foliage_count = app
+            .world_mut()
+            .query_filtered::<bevy::prelude::Entity, With<FoliageInstanceEntity>>()
+            .iter(app.world())
+            .count();
+        if has_collider && foliage_count >= 100 {
+            let terrain_asset = app
+                .world()
+                .resource::<Assets<TerrainAsset>>()
+                .iter()
+                .next()
+                .map(|(_, a)| a.clone())
+                .unwrap();
+            expected_surface_y = terrain_asset.sample_height_local(2.0, 1.0);
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "packaged terrain/foliage did not hydrate from game.pak (collider={has_collider}, foliage={foliage_count})"
+        );
+        thread::sleep(Duration::from_millis(2));
+    }
+
+    let surface_y = expected_surface_y.expect("ball XZ inside terrain bounds");
+
+    // Step simulation so the dynamic ball falls from y = 8.0 and collides with the heightfield.
+    for _ in 0..160 {
+        app.update();
+    }
+    let final_pos = app.world().get::<Transform>(ball).unwrap().translation;
+    let ground_here = app
+        .world()
+        .resource::<Assets<TerrainAsset>>()
+        .iter()
+        .next()
+        .and_then(|(_, t)| t.sample_height_local(final_pos.x, final_pos.z))
+        .unwrap_or(surface_y);
+    assert!(
+        final_pos.y > ground_here + 0.35 && final_pos.y < 7.5,
+        "rolling ball must fall and stay supported by packaged terrain heightfield (ball={final_pos:?}, ground={ground_here})"
+    );
+}

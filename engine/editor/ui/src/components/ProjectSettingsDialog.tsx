@@ -3,6 +3,7 @@ import {
   audioBackendLabel,
   audioBackends,
   audioBuses,
+  DEFAULT_TERRAIN_PROJECT_SETTINGS,
   DEFAULT_VFX_PROJECT_SETTINGS,
   loadProjectSettings,
   renderProfileLabel,
@@ -55,6 +56,13 @@ export function ProjectSettingsDialog({ project, mappings, onClose, onSaved }: P
       audio: { ...initial.audio, backend },
       navigation: { enabled: data.has("navigation.enabled") },
       world_partition: { enabled: data.has("world_partition.enabled") },
+      terrain: {
+        enabled: data.has("terrain.enabled"),
+        max_foliage_instances: Math.round(
+          Number(text("terrain.max_foliage_instances")) ||
+            DEFAULT_TERRAIN_PROJECT_SETTINGS.max_foliage_instances,
+        ),
+      },
       vfx: {
         enabled: data.get("vfx.enabled") === "on",
         lighting_2d: data.get("vfx.lighting_2d") === "on",
@@ -122,6 +130,31 @@ export function ProjectSettingsDialog({ project, mappings, onClose, onSaved }: P
           <label className="checkbox-row">
             <input type="checkbox" name="world_partition.enabled" defaultChecked={initial.world_partition?.enabled ?? false} />
             Stream world partition cells and apply floating origin during gameplay
+          </label>
+          <h3>Terrain &amp; Foliage</h3>
+          <p className="muted">Stage 10.3 heightfield terrains (<code>.terrain.ron</code>) and GPU-instanced vegetation (<code>.foliage.ron</code>) stored under <code>[terrain]</code>.</p>
+          <label className="checkbox-row">
+            <input
+              type="checkbox"
+              name="terrain.enabled"
+              defaultChecked={initial.terrain?.enabled ?? DEFAULT_TERRAIN_PROJECT_SETTINGS.enabled}
+            />
+            <span>Enable Terrain heightfields &amp; GPU-instanced Foliage (<code>engine_terrain</code>)</span>
+          </label>
+          <label>Max foliage instances per component (64–200,000)
+            <input
+              className="text-input"
+              type="number"
+              required
+              min={64}
+              max={200000}
+              step={64}
+              name="terrain.max_foliage_instances"
+              defaultValue={
+                initial.terrain?.max_foliage_instances ??
+                DEFAULT_TERRAIN_PROJECT_SETTINGS.max_foliage_instances
+              }
+            />
           </label>
           <h3>Default physics layers</h3>
           <p className="muted">32-bit masks in hexadecimal (FFFFFFFF = all layers). Used by colliders without explicit layers.</p>

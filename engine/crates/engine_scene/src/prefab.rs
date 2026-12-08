@@ -321,7 +321,14 @@ pub fn save_prefab_to_file(
         .or_else(|| root_ref.get::<bevy_ecs::name::Name>().map(|n| n.as_str().to_owned()))
         .unwrap_or_else(|| "Prefab".to_owned());
 
-    let subtree = collect_subtree_entities(world, root);
+    let mut subtree = collect_subtree_entities(world, root);
+    // Exclude non-scene runtime-hydrated descendants (terrain chunks/colliders, foliage
+    // clusters/instances, glTF roots, tilemap tiles) that lack EntityGuid / SceneEntity.
+    subtree.retain(|&entity| {
+        entity == root
+            || (world.get::<crate::serialization::SublevelMember>(entity).is_none()
+                && world.get::<EntityGuid>(entity).is_some())
+    });
     let entity_count = subtree.len();
 
     let mut source_guid_by_entity = HashMap::with_capacity(entity_count);

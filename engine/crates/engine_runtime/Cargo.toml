@@ -16,6 +16,7 @@ dynamic_linking = ["bevy/dynamic_linking"]
 [dependencies]
 engine_navigation.workspace = true
 engine_world.workspace = true
+engine_terrain.workspace = true
 engine_assets = { workspace = true }
 engine_input = { workspace = true }
 engine_physics = { workspace = true }

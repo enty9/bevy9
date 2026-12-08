@@ -31,6 +31,10 @@ pub enum AssetKind {
     BehaviorTree,
     /// Spatial index of additive levels (`.partition.ron`).
     WorldPartition,
+    /// Heightfield terrain surface and PBR splatmap asset (`.terrain.ron`).
+    Terrain,
+    /// GPU-instanced foliage species and scatter asset (`.foliage.ron`).
+    Foliage,
     /// Unrecognized or generic project file.
     #[default]
     Unknown,
@@ -166,6 +170,8 @@ impl AssetImportSettings {
             | AssetKind::NavMesh
             | AssetKind::BehaviorTree
             | AssetKind::WorldPartition
+            | AssetKind::Terrain
+            | AssetKind::Foliage
             | AssetKind::Unknown => Self::Generic,
         }
     }

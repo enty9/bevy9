@@ -44,6 +44,13 @@ import { ModelAnimationEditor } from "./ModelAnimationEditor";
 import { BehaviorDebugger } from "./BehaviorDebugger";
 import { FloatingOriginDebugger } from "./FloatingOriginDebugger";
 import { FLOATING_ORIGIN_TYPE } from "../lib/floatingOrigin";
+import { TerrainEditor } from "./TerrainEditor";
+import { FoliageEditor } from "./FoliageEditor";
+import {
+  FOLIAGE_COMPONENT_TYPE,
+  TERRAIN_COMPONENT_TYPE,
+  type TerrainToolStatePayload,
+} from "../lib/terrainFoliage";
 import { MODEL_ANIMATION, defaultModelGraph, type ModelAnimation } from "../lib/modelAnimation";
 
 export interface InspectorPanelHandle {
@@ -74,6 +81,8 @@ interface InspectorPanelProps {
   onEditVisualScript?: (assetUuid: string) => void;
   onEditAudioGraph?: (graphPath: string) => void;
   onEditVfx?: (vfxPath: string) => void;
+  onTerrainToolChange?: (state: TerrainToolStatePayload) => void;
+  onAssetsMutated?: () => void;
   onCollapse: () => void;
   vimPanelFocused?: boolean;
   onFocusPanel?: () => void;
@@ -103,6 +112,8 @@ export function InspectorPanel({
   onEditVisualScript,
   onEditAudioGraph,
   onEditVfx,
+  onTerrainToolChange,
+  onAssetsMutated,
   onCollapse,
   vimPanelFocused = false,
   onFocusPanel,
@@ -773,6 +784,30 @@ export function InspectorPanel({
           )}
           {pieActive && brpClient && selectedNode.components.includes(FLOATING_ORIGIN_TYPE) && (
             <FloatingOriginDebugger key={`origin-${selectedNode.entity_bits}`} client={brpClient} entity={selectedNode.entity_bits} />
+          )}
+          {brpClient && selectedNode.components.includes(TERRAIN_COMPONENT_TYPE) && (
+            <TerrainEditor
+              key={`terrain-${selectedNode.guid}`}
+              client={brpClient}
+              entityGuid={selectedNode.guid}
+              assets={assets ?? []}
+              readOnly={pieActive}
+              revision={inspectorRevision}
+              onToolStateChange={onTerrainToolChange}
+              onAssetsMutated={onAssetsMutated}
+            />
+          )}
+          {brpClient && selectedNode.components.includes(FOLIAGE_COMPONENT_TYPE) && (
+            <FoliageEditor
+              key={`foliage-${selectedNode.guid}`}
+              client={brpClient}
+              entityGuid={selectedNode.guid}
+              assets={assets ?? []}
+              readOnly={pieActive}
+              revision={inspectorRevision}
+              onToolStateChange={onTerrainToolChange}
+              onAssetsMutated={onAssetsMutated}
+            />
           )}
           <div className="inspector-entity-card">
             <div className="inspector-entity-top">

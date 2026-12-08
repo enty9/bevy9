@@ -1,4 +1,14 @@
 import type {
+  EditorBrushTarget,
+  FoliageBrushParams,
+  FoliageInspectResult,
+  FoliageSpecies,
+  TerrainBrushParams,
+  TerrainInspectResult,
+  TerrainLayer,
+  TerrainToolStatePayload,
+} from "../lib/terrainFoliage";
+import type {
   AssetDeleteResult,
   AssetFolderEntry,
   AssetImportResult,
@@ -456,5 +466,135 @@ export class BrpClient {
       "engine.camera.focus",
       params,
     );
+  }
+
+  terrainCreate(params: {
+    relative_path: string;
+    rows?: number;
+    columns?: number;
+    size?: [number, number];
+    rolling_hills_amplitude?: number | null;
+    spawn_entity?: boolean;
+    name?: string;
+  }): Promise<{ record: AssetRecord; entity_guid: string | null }> {
+    return this.call("engine.terrain.create", params);
+  }
+
+  terrainInspect(entityGuid: string): Promise<TerrainInspectResult> {
+    return this.call("engine.terrain.inspect", { entity_guid: entityGuid });
+  }
+
+  terrainUpdateLayers(
+    entityGuid: string,
+    layers: TerrainLayer[],
+    heightScale?: number,
+    size?: [number, number],
+    sourceIndices?: Array<number | null>,
+  ): Promise<{ ok: boolean; geometry_changed: boolean }> {
+    return this.call("engine.terrain.update_layers", {
+      entity_guid: entityGuid,
+      layers,
+      ...(sourceIndices !== undefined ? { source_indices: sourceIndices } : {}),
+      ...(heightScale !== undefined ? { height_scale: heightScale } : {}),
+      ...(size !== undefined ? { size } : {}),
+    });
+  }
+
+  terrainGenerate(
+    entityGuid: string,
+    action:
+      | { kind: "flat"; height: number }
+      | { kind: "rolling_hills"; amplitude: number }
+      | { kind: "auto_paint" },
+    resnapFoliage = true,
+  ): Promise<{ ok: boolean }> {
+    return this.call("engine.terrain.generate", {
+      entity_guid: entityGuid,
+      action,
+      resnap_foliage: resnapFoliage,
+    });
+  }
+
+  terrainUndo(entityGuid: string): Promise<{ applied: boolean }> {
+    return this.call("engine.terrain.undo", { entity_guid: entityGuid });
+  }
+
+  terrainRedo(entityGuid: string): Promise<{ applied: boolean }> {
+    return this.call("engine.terrain.redo", { entity_guid: entityGuid });
+  }
+
+  terrainSave(entityGuid: string): Promise<{ saved: boolean; record: AssetRecord }> {
+    return this.call("engine.terrain.save", { entity_guid: entityGuid });
+  }
+
+  terrainToolState(params?: {
+    target?: EditorBrushTarget;
+    target_entity?: string | null;
+    terrain_brush?: TerrainBrushParams;
+    foliage_brush?: FoliageBrushParams;
+    auto_resnap_foliage?: boolean;
+  }): Promise<TerrainToolStatePayload> {
+    return this.call("engine.terrain.tool_state", params ?? null);
+  }
+
+  foliageCreate(params: {
+    relative_path: string;
+    spawn_entity?: boolean;
+    terrain_entity?: string | null;
+    name?: string;
+  }): Promise<{ record: AssetRecord; entity_guid: string | null }> {
+    return this.call("engine.foliage.create", params);
+  }
+
+  foliageInspect(entityGuid: string): Promise<FoliageInspectResult> {
+    return this.call("engine.foliage.inspect", { entity_guid: entityGuid });
+  }
+
+  foliageUpdateSpecies(
+    entityGuid: string,
+    species: FoliageSpecies[],
+    sourceIndices?: Array<number | null>,
+  ): Promise<{ ok: boolean }> {
+    return this.call("engine.foliage.update_species", {
+      entity_guid: entityGuid,
+      species,
+      ...(sourceIndices !== undefined ? { source_indices: sourceIndices } : {}),
+    });
+  }
+
+  foliageScatter(params: {
+    entity_guid: string;
+    species_index: number;
+    target_count: number;
+    seed?: number;
+    clear_existing_species?: boolean;
+  }): Promise<{ placed: number; total_instances: number }> {
+    return this.call("engine.foliage.scatter", params);
+  }
+
+  foliageResnap(entityGuid: string): Promise<{ updated: number }> {
+    return this.call("engine.foliage.resnap", { entity_guid: entityGuid });
+  }
+
+  foliageClear(
+    entityGuid: string,
+    speciesIndex?: number | null,
+  ): Promise<{ removed: number }> {
+    return this.call("engine.foliage.clear", {
+      entity_guid: entityGuid,
+      ...(speciesIndex !== undefined ? { species_index: speciesIndex } : {}),
+    });
+  }
+
+  foliageUndo(entityGuid: string): Promise<{ applied: boolean }> {
+    return this.call("engine.foliage.undo", { entity_guid: entityGuid });
+  }
+
+  foliageRedo(entityGuid: string): Promise<{ applied: boolean }> {
+    return this.call("engine.foliage.redo", { entity_guid: entityGuid });
+  }
+
+  foliageSave(entityGuid: string): Promise<{ saved: boolean; record: AssetRecord }> {
+    return this.call("engine.foliage.save", { entity_guid: entityGuid });
   }
 }

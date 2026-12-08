@@ -233,6 +233,10 @@ impl ProjectManifest {
         self.defaults
             .vfx
             .validate()
+            .map_err(ProjectManifestError::Validation)?;
+        self.defaults
+            .terrain
+            .validate()
             .map_err(ProjectManifestError::Validation)
     }
 

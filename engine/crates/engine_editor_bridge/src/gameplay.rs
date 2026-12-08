@@ -131,15 +131,22 @@ pub(crate) fn focus_selection(
 pub(crate) fn sync_physics_selection(
     selection: Res<EditorSelection>,
     guids: Res<EntityGuidMap>,
+    terrain_colliders: Query<
+        (bevy_ecs::entity::Entity, &bevy_ecs::hierarchy::ChildOf),
+        bevy_ecs::query::With<engine_terrain::TerrainColliderChild>,
+    >,
     mut physics: ResMut<PhysicsDebugSelection>,
 ) {
-    physics.set_if_neq(PhysicsDebugSelection(
-        selection
-            .guids()
-            .iter()
-            .filter_map(|&guid| guids.get_entity(guid))
-            .collect(),
-    ));
+    let mut selected_entities = std::collections::BTreeSet::new();
+    let mut extra = Vec::new();
+    for &guid in selection.guids() {
+        if let Some(entity) = guids.get_entity(guid) {
+            selected_entities.insert(entity);
+            crate::terrain::collect_terrain_collider_children(entity, &terrain_colliders, &mut extra);
+        }
+    }
+    selected_entities.extend(extra);
+    physics.set_if_neq(PhysicsDebugSelection(selected_entities));
 }
 
 #[derive(Deserialize)]

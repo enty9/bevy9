@@ -134,6 +134,11 @@ pub fn build_game_with_plugins(
     app.add_plugins(engine_world::EngineWorldPlugin {
         enabled: manifest.defaults.world_partition.enabled,
     });
+    app.insert_resource(engine_terrain::TerrainOptions::from_settings(
+        manifest.defaults.terrain,
+        false,
+    ));
+    app.add_plugins(engine_terrain::EngineTerrainPlugin);
     engine_sdk::install(&mut app, plugins, false)?;
     app.add_plugins(EngineScriptingPlugin);
     if !headless {

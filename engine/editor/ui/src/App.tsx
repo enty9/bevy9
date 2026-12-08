@@ -109,6 +109,10 @@ import { isAudioGraphPath } from "./lib/audioGraph";
 import { ProfilerPanel } from "./components/ProfilerPanel";
 import { ExtensionPanel, InspectorWidgets } from "./components/ExtensionPanel";
 import { EMPTY_EXTENSIONS, isProjectQuery, type EditorExtensions } from "./lib/editorExtensions";
+import {
+  formatBrushBanner,
+  type TerrainToolStatePayload,
+} from "./lib/terrainFoliage";
 import { useModelTabs, type ModelTab } from "./lib/modelTabs";
 import { invoke } from "@tauri-apps/api/core";
 
@@ -266,6 +270,7 @@ export function App() {
   const [outlinerMenuOpen, setOutlinerMenuOpen] = useState(false);
   const [contentMenuOpen, setContentMenuOpen] = useState(false);
   const [inspectorMenuOpen, setInspectorMenuOpen] = useState(false);
+  const [terrainToolState, setTerrainToolState] = useState<TerrainToolStatePayload | null>(null);
 
   // Modal Vim / keyboard-only workflow state.
   const [vimMode, setVimMode] = useState<VimMode>("normal");
@@ -2376,10 +2381,13 @@ export function App() {
     ],
   );
 
-  // Release synthetic FLY keys cleanly if window loses focus or PIE starts.
+  // Release synthetic FLY keys and disarm stale terrain brush banner when PIE starts.
   useEffect(() => {
     if (pieActive && vimMode === "fly") {
       exitFlyMode();
+    }
+    if (pieActive) {
+      setTerrainToolState(null);
     }
   }, [pieActive, vimMode, exitFlyMode]);
 
@@ -2523,9 +2531,25 @@ export function App() {
         (event.ctrlKey || event.metaKey) &&
         !event.altKey
       ) {
+        const activeBrushEntity =
+          terrainToolState?.active && terrainToolState.target_entity
+            ? terrainToolState.target_entity
+            : null;
         if (event.code === "KeyZ") {
           event.preventDefault();
           if (pieActive) return;
+          if (activeBrushEntity && brpClient) {
+            const action =
+              terrainToolState?.target === "terrain"
+                ? event.shiftKey
+                  ? brpClient.terrainRedo(activeBrushEntity)
+                  : brpClient.terrainUndo(activeBrushEntity)
+                : event.shiftKey
+                  ? brpClient.foliageRedo(activeBrushEntity)
+                  : brpClient.foliageUndo(activeBrushEntity);
+            void action.then(() => setInspectorRevision((n) => n + 1)).catch(() => {});
+            return;
+          }
           if (event.shiftKey) {
             void handleRedo();
           } else {
@@ -2536,6 +2560,14 @@ export function App() {
         if (event.code === "KeyY" || event.code === "KeyR") {
           event.preventDefault();
           if (pieActive) return;
+          if (activeBrushEntity && brpClient && event.code === "KeyY") {
+            const action =
+              terrainToolState?.target === "terrain"
+                ? brpClient.terrainRedo(activeBrushEntity)
+                : brpClient.foliageRedo(activeBrushEntity);
+            void action.then(() => setInspectorRevision((n) => n + 1)).catch(() => {});
+            return;
+          }
           void handleRedo();
           return;
         }
@@ -2632,11 +2664,16 @@ export function App() {
 
       const key = normalizeVimKey(event);
 
-      // Cancel any pending chord on Escape.
+      // Cancel any pending chord or active viewport brush on Escape.
       if (key === "Escape") {
         if (vimPendingKeys.length > 0) {
           event.preventDefault();
           setVimPendingKeys([]);
+        } else if (terrainToolState?.active) {
+          event.preventDefault();
+          setTerrainToolState(null);
+          void brpClient?.terrainToolState({ target: "off", target_entity: null }).catch(() => {});
+          setInspectorRevision((n) => n + 1);
         }
         return;
       }
@@ -2935,6 +2972,7 @@ export function App() {
     ipcState,
     pieState.state,
     pieActive,
+    terrainToolState,
     vimMode,
     vimPendingKeys,
     activePanel,
@@ -3265,6 +3303,11 @@ export function App() {
               assets={assetSnapshot?.assets ?? []}
               vimFlyMode={vimMode === "fly"}
               vimPanelFocused={activePanel === "viewport"}
+              terrainBrushBanner={pieActive ? null : formatBrushBanner(terrainToolState)}
+              onExitTerrainBrush={() => {
+                setTerrainToolState(null);
+                void brpClient?.terrainToolState({ target: "off", target_entity: null }).catch(() => {});
+              }}
               onFocusPanel={() => setActivePanel("viewport")}
               onRightButtonChange={(down) => {
                 viewportRmbDownRef.current = down;
@@ -3359,6 +3402,8 @@ export function App() {
             onEditVisualScript={brpClient ? handleEditVisualScriptUuid : undefined}
             onEditAudioGraph={brpClient ? handleEditAudioGraphPath : undefined}
             onEditVfx={brpClient ? handleEditVfxPath : undefined}
+            onTerrainToolChange={setTerrainToolState}
+            onAssetsMutated={() => void refreshAssets()}
             onCollapse={() => updateLayout({ ...layout, rightCollapsed: true })}
             vimPanelFocused={activePanel === "inspector"}
             onFocusPanel={() => setActivePanel("inspector")}

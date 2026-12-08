@@ -1,0 +1,115 @@
+(
+    schema_version: 1,
+    name: "Terrain & Foliage Meadow",
+    world_mode: "3d",
+    world: (
+        resources: {},
+        entities: {
+            4294967294: (
+                components: {
+                    "engine_scene::components::SceneEntity": (),
+                    "engine_core::guid::EntityGuid": ("ed200000-0000-4000-8000-000000000101"),
+                    "bevy_ecs::name::Name": "Meadow Terrain",
+                    "bevy_transform::components::transform::Transform": (
+                        translation: (0.0, 0.0, 0.0),
+                        rotation: (0.0, 0.0, 0.0, 1.0),
+                        scale: (1.0, 1.0, 1.0),
+                    ),
+                    "bevy_camera::visibility::Visibility": Inherited,
+                    "engine_terrain::components::Terrain": (
+                        asset: Some(("ed200000-0000-4000-8000-000000000001")),
+                        generate_collider: true,
+                        cast_shadows: true,
+                    ),
+                },
+            ),
+            4294967293: (
+                components: {
+                    "engine_scene::components::SceneEntity": (),
+                    "engine_core::guid::EntityGuid": ("ed200000-0000-4000-8000-000000000102"),
+                    "bevy_ecs::name::Name": "Meadow Foliage",
+                    "bevy_transform::components::transform::Transform": (
+                        translation: (0.0, 0.0, 0.0),
+                        rotation: (0.0, 0.0, 0.0, 1.0),
+                        scale: (1.0, 1.0, 1.0),
+                    ),
+                    "bevy_camera::visibility::Visibility": Inherited,
+                    "engine_terrain::components::Foliage": (
+                        asset: Some(("ed200000-0000-4000-8000-000000000002")),
+                        terrain_entity: Some(("ed200000-0000-4000-8000-000000000101")),
+                        density_scale: 1.0,
+                        wind_scale: 1.0,
+                    ),
+                },
+            ),
+            4294967292: (
+                components: {
+                    "engine_scene::components::SceneEntity": (),
+                    "engine_core::guid::EntityGuid": ("ed200000-0000-4000-8000-000000000103"),
+                    "bevy_ecs::name::Name": "Rolling Ball",
+                    "bevy_transform::components::transform::Transform": (
+                        translation: (2.0, 8.0, 1.0),
+                        rotation: (0.0, 0.0, 0.0, 1.0),
+                        scale: (1.0, 1.0, 1.0),
+                    ),
+                    "bevy_camera::visibility::Visibility": Inherited,
+                    "engine_scene::components::MeshPrimitive3d": Sphere(radius: 0.6),
+                    "engine_scene::components::StandardMaterialDesc": (
+                        base_color: Srgba((red: 0.95, green: 0.44, blue: 0.22, alpha: 1.0)),
+                        base_color_texture: None,
+                        metallic: 0.15,
+                        perceptual_roughness: 0.35,
+                        emissive: (red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0),
+                    ),
+                    "engine_physics::RigidBody3D": (
+                        kind: Dynamic,
+                        velocity: (0.0, 0.0, 0.0),
+                        gravity_scale: 1.0,
+                        ccd: false,
+                    ),
+                    "engine_physics::Collider3D": Ball(0.6),
+                    "engine_physics::PhysicsMaterial": (
+                        friction: 0.5,
+                        restitution: 0.35,
+                        density: 1.0,
+                    ),
+                },
+            ),
+            4294967291: (
+                components: {
+                    "engine_scene::components::SceneEntity": (),
+                    "engine_core::guid::EntityGuid": ("ed200000-0000-4000-8000-000000000104"),
+                    "bevy_ecs::name::Name": "Sun",
+                    "bevy_transform::components::transform::Transform": (
+                        translation: (14.0, 24.0, 12.0),
+                        rotation: (-0.4086679, 0.2983547, 0.14335296, 0.8505439),
+                        scale: (1.0, 1.0, 1.0),
+                    ),
+                    "bevy_camera::visibility::Visibility": Inherited,
+                    "engine_scene::components::SceneDirectionalLight": (
+                        color: Srgba((red: 1.0, green: 0.98, blue: 0.94, alpha: 1.0)),
+                        illuminance: 16000.0,
+                        shadows_enabled: true,
+                    ),
+                },
+            ),
+            4294967290: (
+                components: {
+                    "engine_scene::components::SceneEntity": (),
+                    "engine_core::guid::EntityGuid": ("ed200000-0000-4000-8000-000000000105"),
+                    "bevy_ecs::name::Name": "Meadow Camera",
+                    "bevy_transform::components::transform::Transform": (
+                        translation: (0.0, 14.0, 24.0),
+                        rotation: (-0.23344536, 0.0, 0.0, 0.9723699),
+                        scale: (1.0, 1.0, 1.0),
+                    ),
+                    "bevy_camera::visibility::Visibility": Inherited,
+                    "engine_scene::components::SceneCamera3d": (
+                        active: true,
+                        fov_degrees: 55.0,
+                    ),
+                },
+            ),
+        },
+    ),
+)

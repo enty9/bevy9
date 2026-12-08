@@ -396,6 +396,8 @@ export type AssetKind =
   | "nav_mesh"
   | "behavior_tree"
   | "world_partition"
+  | "terrain"
+  | "foliage"
   | "unknown";
 
 export type TextureFilterMode = "linear" | "nearest";

@@ -261,7 +261,7 @@ function inferAssetKindFilter(
   parentTypePath?: string,
   fieldLabel?: string,
 ): AssetKind | null {
-  if (fieldLabel === "base_color_texture" || fieldLabel === "texture") {
+  if (fieldLabel === "base_color_texture" || fieldLabel === "texture" || fieldLabel === "albedo_texture") {
     return "image";
   }
   if (parentTypePath?.includes("SceneGltfModel")) {
@@ -287,6 +287,12 @@ function inferAssetKindFilter(
   }
   if (parentTypePath === "engine_world::StreamingSource" && fieldLabel === "partition") {
     return "world_partition";
+  }
+  if (parentTypePath?.endsWith("::Terrain") && fieldLabel === "asset") {
+    return "terrain";
+  }
+  if (parentTypePath?.endsWith("::Foliage") && fieldLabel === "asset") {
+    return "foliage";
   }
   if (parentTypePath?.includes("Collider2D") && fieldLabel === "asset") {
     return "tilemap";
